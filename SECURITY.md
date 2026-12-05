@@ -1,6 +1,6 @@
 # 安全与使用边界
 
-本说明针对 MoonHEALPix 0.2.0 本地集成源码，列出输入、资源和科学结果解释的边界，不构成安全审计、完整标准认证或维护期限承诺。接口见 [公开声明](pkg.generated.mbti)，运行方法见 [README](README.md)。
+本说明针对 MoonHEALPix 0.2.3 源码，列出输入、资源和科学结果解释的边界，不构成安全审计、完整标准认证或维护期限承诺。接口见 [公开声明](pkg.generated.mbti)，运行方法见 [README](README.md)。
 
 ## 输入与错误
 
@@ -56,7 +56,7 @@ MOC 运算处理的是离散覆盖。把保守候选序列化不会消除误报�
 
 ## 依赖与验证
 
-CI 从 `tools/moonbit-toolchain.json` 读取 `moon` 版本并通过官方安装脚本安装固定版本，再由 `python3 tools/check_version.py` 精确核对 `moonc`、`moon`、`moonrun` 三项；更新版本必须同步审阅锁文件和测试结果。各目标的检查、构建、测试和示例用于验证功能兼容性。
+CI 从 `tools/moonbit-toolchain.json` 读取 `moonc` 版本并通过官方安装脚本安装固定版本，再由 `python3 tools/check_version.py` 精确核对 `moonc`、`moon`、`moonrun` 三项；更新版本必须同步审阅锁文件和测试结果。各目标的检查、构建、测试和示例用于验证功能兼容性。
 
 生产包与 Python oracle 分离。固定独立参考包括 astropy-healpix 1.1.3、spherical-geometry 1.3.3 和 mocpy 0.21.0；其许可证和复现入口见 [THIRD_PARTY.md](THIRD_PARTY.md)。普通测试读取静态资料。依赖固定有助复现，不代表未来不存在上游漏洞。
 
@@ -74,3 +74,10 @@ CI 从 `tools/moonbit-toolchain.json` 读取 `moon` 版本并通过官方安装�
 4. 脱敏日志、边界条件及可选修复建议。
 
 不要公开密钥、令牌、真实业务目录、完整个人路径或未经授权的观测数据。本项目未在此指定私人联系方式，也未承诺受理时限、漏洞奖励或独立审计认证。项目采用 BSD-3-Clause；AI 辅助说明见 [AI_USAGE.md](AI_USAGE.md)。
+
+
+## 统计数值与工作空间
+
+地图汇总和分箱在私有有效样本副本上规范排序并进行补偿双遍统计；副本和排序空间不由 `max_pixels` 限制为字节配额。
+调用方需另限制源数、并发和宿主内存。权重极端比例若归一化下溢到零会抛 `InvalidData`，不静默丢弃正权重。
+非有限中间量与溢出仍是错误；binary64 舍入和可表示范围之外的极小方差下溢不等于任意精度保证。

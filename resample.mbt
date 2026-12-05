@@ -33,19 +33,13 @@ pub fn ScalarMap::resample(
   if target.level < self.grid.level {
     let bits = 2 * (self.grid.level - target.level)
     let counts = Array::make(target.npix, 0)
-    let sums = Array::make(target.npix, 0.0)
-    let compensation = Array::make(target.npix, 0.0)
-    for p = 0; p < self.grid.npix; p = p + 1 {
+    let sums = Array::makei(target.npix, _ => StableTotal::new())
+    // Always reduce in NESTED child order, independent of storage ordering.
+    for nested = 0; nested < self.grid.npix; nested = nested + 1 {
+      let p = self.grid.convert(nested, Nested, self.ordering)
       if self.data[p] is Some(value) {
-        let nested = self.grid.convert(p, self.ordering, Nested)
         let parent = nested >> bits
-        let corrected = value - compensation[parent]
-        let sum = sums[parent] + corrected
-        compensation[parent] = sum - sums[parent] - corrected
-        if !finite(sum) {
-          raise InvalidData
-        }
-        sums[parent] = sum
+        sums[parent].add(value)
         counts[parent] = counts[parent] + 1
       }
     }
@@ -53,8 +47,8 @@ pub fn ScalarMap::resample(
       if counts[p] > 0 {
         data[p] = Some(
           match mode {
-            Sum => sums[p]
-            Mean => sums[p] / counts[p].to_double()
+            Sum => sums[p].value()
+            Mean => sums[p].value() / counts[p].to_double()
           },
         )
       }

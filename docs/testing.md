@@ -24,3 +24,20 @@ python tools/oracle_to_moonbit.py --check
 | 三类工作流 | examples/catalog、observations、simulation 内包含结果断言 |
 
 生产 API 没有运行时 Python 或外部数据依赖。CI 使用已提交资料，不在每次检查时从浮动上游抓取数值。重新生成参考资料是维护操作，更新应审查来源、依赖版本及资料差异。
+
+
+## 统计顺序与消减误差回归（0.2.3）
+
+```sh
+python tools/generate_statistics_oracle.py --check
+moon test --target js --filter '*statistics*' --deny-warn
+moon test --target js --filter '*regression*' --deny-warn
+```
+
+`statistics_regression_wbtest.mbt` 经公开 `Catalog::bin_values`、`ScalarMap::summary`、`resample` 入口
+复现高基数总体方差错误及正负抵消残差丢失；排序、缺失/零权重和异常后不变性也经这些入口检查。
+`statistics_oracle_wbtest.mbt` 的 36 组参考由标准库 `Fraction.from_float` 计算精确权重、加权和、均值和总体方差，
+不调用生产内核，也不以另一套浮点 Welford 作预期。每组枚举全部排列，数值与有理数舍入结果按明确容差比较；
+同一组各排列的五张分箱结果图要求精确相等。地图汇总另对照独立等权参考，并检查 RING/NESTED 一致。
+生成器的 `--check` 忽略格式器产生的空白和结尾逗号差异，不忽略数值或断言变化。
+这些测试和生成文件不计入生产代码量；浮点容差不是精确实数或任意精度认证。

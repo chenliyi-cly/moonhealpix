@@ -152,43 +152,27 @@ pub fn Summary::maximum(self : Summary) -> Double {
 }
 
 ///|
-/// Welford variance and compensated sum. Empty maps return None.
+/// Deterministic corrected two-pass population variance and compensated sum.
+/// Empty maps return None; reductions do not depend on pixel iteration order.
 /// Arithmetic overflow is a typed error instead of silently returning infinity.
 pub fn ScalarMap::summary(self : ScalarMap) -> Summary? raise HealpixError {
-  let mut count = 0
-  let mut sum = 0.0
-  let mut compensation = 0.0
-  let mut mean = 0.0
-  let mut m2 = 0.0
-  let mut minimum = @double.infinity
-  let mut maximum = @double.neg_infinity
+  let observations : Array[(Double, Double)] = []
   for value in self.data {
     if value is Some(v) {
-      count = count + 1
-      let corrected = v - compensation
-      let next = sum + corrected
-      compensation = next - sum - corrected
-      sum = next
-      let delta = v - mean
-      mean = mean + delta / count.to_double()
-      m2 = m2 + delta * (v - mean)
-      minimum = minimum.min(v)
-      maximum = maximum.max(v)
-      if !finite(sum) || !finite(mean) || !finite(m2) {
-        raise InvalidData
-      }
+      observations.push((v, 1.0))
     }
   }
-  if count == 0 {
+  if observations.is_empty() {
     return None
   }
+  let stats = stable_moments(observations)
   Some({
-    count,
-    missing: self.grid.npix - count,
-    sum,
-    mean,
-    variance: (m2 / count.to_double()).max(0.0),
-    minimum,
-    maximum,
+    count: observations.length(),
+    missing: self.grid.npix - observations.length(),
+    sum: stats.sum,
+    mean: stats.mean,
+    variance: stats.variance,
+    minimum: observations[0].0,
+    maximum: observations[observations.length() - 1].0,
   })
 }

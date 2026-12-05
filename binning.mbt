@@ -37,7 +37,11 @@ pub fn BinnedStats::variances(self : BinnedStats) -> ScalarMap {
 /// Nonnegative finite weights; zero weight and missing values are ignored.
 /// Count and weight maps are defined everywhere (zero in empty bins).
 /// Sum, mean and population variance are missing where no observation remains.
+/// Reductions use canonical (value, weight) order and centered two-pass moments.
+/// Reordering the same observation multiset does not change numeric outputs.
 /// All numeric intermediates must be finite; overflow raises InvalidData.
+/// A positive weight that underflows when scaled by the largest weight also
+/// raises InvalidData instead of being silently discarded.
 pub fn Catalog::bin_values(
   self : Catalog,
   values : Array[Double?],
@@ -68,46 +72,21 @@ pub fn Catalog::bin_values(
   let means : Array[Double?] = Array::make(grid.npix, None)
   let variances : Array[Double?] = Array::make(grid.npix, None)
   for bin in self.bins {
-    let mut count = 0
-    let mut weight = 0.0
-    let mut sum = 0.0
-    let mut compensation = 0.0
-    let mut mean = 0.0
-    let mut m2 = 0.0
+    let observations : Array[(Double, Double)] = []
     for j = bin.start; j < bin.end; j = j + 1 {
       let i = self.indices[j].1
-      let w = weights[i]
-      if values[i] is Some(v) {
-        if w == 0.0 {
-          continue
-        }
-        let next_weight = weight + w
-        let delta = v - mean
-        let next_mean = mean + delta * (w / next_weight)
-        m2 = m2 + w * delta * (v - next_mean)
-        mean = next_mean
-        weight = next_weight
-        let corrected = v * w - compensation
-        let next_sum = sum + corrected
-        compensation = next_sum - sum - corrected
-        sum = next_sum
-        count = count + 1
-        if !finite(weight) || !finite(mean) || !finite(m2) || !finite(sum) {
-          raise InvalidData
-        }
+      if values[i] is Some(v) && weights[i] > 0.0 {
+        observations.push((v, weights[i]))
       }
     }
-    if count > 0 {
+    if !observations.is_empty() {
+      let stats = stable_moments(observations)
       let p = bin.pixel
-      counts[p] = Some(count.to_double())
-      total_weights[p] = Some(weight)
-      sums[p] = Some(sum)
-      means[p] = Some(mean)
-      let variance = m2 / weight
-      if !finite(variance) {
-        raise InvalidData
-      }
-      variances[p] = Some(variance.max(0.0))
+      counts[p] = Some(observations.length().to_double())
+      total_weights[p] = Some(stats.weight)
+      sums[p] = Some(stats.sum)
+      means[p] = Some(stats.mean)
+      variances[p] = Some(stats.variance)
     }
   }
   {

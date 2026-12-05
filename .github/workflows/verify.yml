@@ -30,6 +30,7 @@ jobs:
           moon info
           moon fmt --check
           python3 tools/oracle_to_moonbit.py --check
+          python3 tools/generate_statistics_oracle.py --check
       - name: Strict check
         run: moon check --target ${{ matrix.target }} --deny-warn
       - name: Build

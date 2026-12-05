@@ -1,6 +1,6 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.2.2** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、ICRS 空间 MOC、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.2.3** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、ICRS 空间 MOC、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
 - 已验证工具链：`moonc 0.10.22+124d61d05`、`moon 0.1.20261119`、`moonrun 0.1.20261119`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
@@ -11,7 +11,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.2.2** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.2.2
+moon add chenliyi-cly/moonhealpix@0.2.3
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -169,3 +169,21 @@ MOC 保存的是输入的离散像素覆盖。将保守候选转换成 MOC，不
 [持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装 `moon 0.1.20261119`，随后严格核对 `moonc 0.10.22+124d61d05`、`moon 0.1.20261119`、`moonrun 0.1.20261119`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及四个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 
 本库使用浮点几何，不提供精确实数求交、坐标参考系转换、FITS 读写、球谐变换或完整 healpy 接口。
+
+## 统计数值语义（0.2.3 修复）
+
+`Catalog::bin_values` 的方差是按非负权重定义的**总体方差**，不是样本无偏估计。
+同一像素的有效 `(值, 权重)` 多重集合不变时，重排观测不改变计数、权重、加权和、均值或方差。
+实现先按值和权重规范排序，采用 Neumaier 补偿求和、平移中心及带残差修正的双遍方差；
+`ScalarMap::summary` 使用相同内核，避免大基数、小波动下在线更新丢失精度。
+例如 `[1e16, 1e16+2, 1e16+4]` 的等权总体方差为 `8/3`，不是 `4`。
+重采样固定按 NESTED 子像素顺序归约，并补偿大正负数抵消后的残差，不受 RING/NESTED 存储顺序影响。
+
+排序在私有副本中完成，不改变调用者输入、目录源标识或地图像素布局。
+若有效值有 N 个，地图汇总需 `O(N log N)` 排序和 `O(N)` 临时空间；分箱对每桶分别排序。
+本库仍使用 binary64，不是任意精度统计：非有限中间量、总权重/加权和溢出，或最大权重归一化令正权重下溢为零，报 `InvalidData`；
+不会把该正权重悄悄忽略。可表示范围内的正常舍入仍存在，极小方差可能下溢为零。
+缺失值及零权重语义未改变，零权重也不能绕过原始输入有限性检查。
+
+独立参考测试使用 Python `Fraction.from_float` 对实际 binary64 输入作精确有理数运算，
+包含 36 组确定性样本的全部排列、异权/极小权重、大偏移、正负抵消、常量和缺失值；见 [测试说明](docs/testing.md)。

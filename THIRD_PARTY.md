@@ -49,3 +49,8 @@ MoonHEALPix 原创 MoonBit 代码采用 BSD-3-Clause，根目录 [LICENSE](LICEN
 Python 环境固定项见 [requirements-oracle.txt](requirements-oracle.txt)，其中已列出原有索引依赖以及新增的 spherical-geometry、mocpy。按所需生成器准备对应固定版本；普通 MoonBit 测试使用已生成资料，不需要安装这些 Python 依赖或连接网络。
 
 格式解析拒绝策略依据所声明的标准子集和预算约束，不照搬 oracle 对非法文本的宽容行为。独立参考与不变量测试互补，均不构成完整标准认证或对任意输入的正确性证明。
+
+
+统计归约与修正双遍公式在本项目中以 MoonBit 原创实现，未复制外部统计库源码。
+`tools/generate_statistics_oracle.py` 仅使用 Python 标准库 `fractions.Fraction.from_float` 作精确有理数参考，
+不依赖第三方统计运行库，生成资料仅作测试。参考数学语义为加权总体方差 `sum(w*(x-mean)^2)/sum(w)`，不是样本估计。
