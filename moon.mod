@@ -1,6 +1,6 @@
 name = "chenliyi-cly/moonhealpix"
 
-version = "0.2.3"
+version = "0.3.0"
 
 readme = "README.md"
 
@@ -10,6 +10,6 @@ license = "BSD-3-Clause"
 
 keywords = [ "healpix", "spherical", "pixelization", "maps" ]
 
-description = "HEALPix neighbours, interpolation, spherical queries, spatial MOC and scalar maps"
+description = "HEALPix spherical queries, maps and IVOA MOC 2.0 space, time and space-time coverage"
 
 preferred_target = "wasm-gc"

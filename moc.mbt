@@ -1,8 +1,5 @@
 ///|
-/// Spatial ICRS MOC only: IVOA MOC 2.0 section 4.3.2 ASCII and
-/// Appendix F JSON (an informative encoding), orders 0..13. No FITS,
-/// temporal, frequency, or space-time MOC support. Algorithms are original;
-/// mocpy (BSD-3-Clause, CDS 2018) is an independent test dependency only.
+/// Shared limits for the Grid adapter Moc and the independent 64-bit Moc2.
 /// Limits bound input/candidate ranges, materialized cells, and text UTF-16
 /// code units (all accepted literal characters are ASCII). Zero is allowed.
 /// Hard ceilings prevent a caller from accidentally disabling protection.
@@ -374,7 +371,10 @@ pub fn Moc::from_ascii(
 ///|
 /// JSON order keys may use standard Unicode escapes for ASCII digits / s.
 /// No general JSON tree is allocated; nesting depth is bounded to two.
-fn MocReader::key(self : MocReader) -> Int32 raise HealpixError {
+fn MocReader::key(
+  self : MocReader,
+  temporal~ : Bool = false,
+) -> Int32 raise HealpixError {
   self.expect(34)
   let mut n = 0
   let mut size = 0
@@ -407,6 +407,10 @@ fn MocReader::key(self : MocReader) -> Int32 raise HealpixError {
     }
     if size == 0 {
       first = ch
+    }
+    if temporal && ch == 116 && size == 0 && self.peek() == 34 {
+      self.pos += 1
+      return -2
     }
     if ch == 115 && size == 0 && self.peek() == 34 {
       self.pos = self.pos + 1

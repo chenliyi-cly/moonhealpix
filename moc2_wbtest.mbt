@@ -1,0 +1,245 @@
+///|
+fn moc2_reject(f : () -> Moc2 raise HealpixError) -> Unit raise {
+  let rejected = try {
+    f() |> ignore
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(rejected)
+}
+
+///|
+test "MOC 2.0 highest indices and every spatial and temporal depth" {
+  let l = MocLimits::default()
+  for time in [true, false] {
+    for order = 0; order <= (if time { 61 } else { 29 }); order = order + 1 {
+      let n = if time { 2L << order } else { 12L << (2 * order) }
+      let text = (if time { "t" } else { "" }) + "\{order}/\{n-1L}"
+      let m = Moc2::from_ascii(text, l)
+      assert_eq(m.to_ascii(l), text)
+      assert_true(Moc2::from_json(m.to_json(l), l).equals(m))
+      assert_true(Moc2::from_fits(m.to_fits(l), l).equals(m))
+      if !time {
+        assert_true(Moc2::from_fits(m.to_fits(l, nuniq=true), l).equals(m))
+      }
+      moc2_reject(() => Moc2::from_ascii("\{order}/\{n}", l, temporal=time))
+    }
+  }
+}
+
+///|
+test "MOC 2.0 unexpanded domains, compaction, promotion and empty metadata" {
+  let l = MocLimits::default()
+  let all = Moc2::from_ascii("29/0-3458764513820540927", l)
+  assert_eq(all.to_ascii(l), "0/0-11 29/")
+  assert_eq(
+    Moc2::from_ascii("61/0-4611686018427387903", l, temporal=true).to_ascii(l),
+    "t0/0-1 61/",
+  )
+  assert_eq(all.complement(l).to_ascii(l), "29/")
+  let old = Moc::from_ascii("13/805306367", l)
+  assert_true(old.to_moc2().contains(Some(3458764513820540927L), None))
+  for
+    text in [
+      "29/", "t61/", "t61/ s29/", "t61/4611686018427387903 s29/3458764513820540927",
+    ] {
+    let m = Moc2::from_ascii(text, l)
+    assert_true(Moc2::from_fits(m.to_fits(l), l).equals(m))
+    assert_true(Moc2::from_json(m.to_json(l), l).equals(m))
+    assert_true(m.complement(l).complement(l).equals(m))
+  }
+}
+
+///|
+test "IVOA 5.1 pairs retain correlations and use the FITS high bit" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1 s29/0-2 t61/3 s28/0 t60/2 61/6 s29/2 5", l)
+  for t = 0; t < 8; t = t + 1 {
+    for s = 0; s < 8; s = s + 1 {
+      let want = (t == 1 && s < 3) ||
+        (t == 3 && s < 4) ||
+        (t >= 4 && t <= 6 && (s == 2 || s == 5))
+      assert_eq(m.contains(Some(s.to_int64()), Some(t.to_int64())), want)
+    }
+  }
+  let f = m.to_fits(l)
+  assert_eq(f[5760], 128)
+  assert_eq(f[5767], 1)
+  assert_eq(f[5775], 2)
+  assert_eq(f[5783], 0)
+  assert_eq(f[5791], 3)
+  assert_true(Moc2::from_fits(f, l).equals(m))
+  assert_true(Moc2::from_ascii(m.to_ascii(l), l).equals(m))
+  assert_true(Moc2::from_json(m.to_json(l), l).equals(m))
+}
+
+///|
+test "MOC 2.0 ASCII grouping and Appendix F alternatives" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/0 2 s29/1 t61/3 s29/1", l)
+  let n = Moc2::from_json(
+    "[{\"t\":{\"61\":[0]}},{\"s\":{\"29\":[1]}},{\"s\":{\"29\":[1]},\"t\":{\"60\":[1]}}]",
+    l,
+  )
+  assert_true(n.equals(m))
+  assert_eq(n.to_ascii(l), "t61/0 s29/1 t60/1 s29/1 t61/ s29/")
+  assert_eq(
+    Moc2::from_json("{\"61\":[9007199254740993]}", l, temporal=true).to_ascii(l),
+    "t61/9007199254740993",
+  )
+}
+
+///|
+test "MOC 2.0 observations at coarser resolution and exact surface sets" {
+  let l = MocLimits::default()
+  let a = Moc2::from_ascii("t61/0 s29/0 t61/1 s29/5", l)
+  let b = Moc2::from_ascii("t60/0 s28/0-1", l)
+  assert_true(a.intersection(b, l).equals(b))
+  assert_true(a.intersection(b, l, surface=true).equals(a))
+  assert_true(a.union(b, l).equals(b))
+  assert_true(
+    b
+    .difference(a, l, surface=true)
+    .union(a, l, surface=true)
+    .equals(Moc2::from_ascii("t60/0 s28/0-1 t61/ s29/", l)),
+  )
+  assert_eq(b.difference(a, l).to_ascii(l), "t60/ s28/")
+  let u = Moc2::from_ascii("29/1", l)
+  let v = Moc2::from_ascii("28/0", l)
+  assert_true(u.intersection(v, l).equals(v))
+  assert_true(u.intersection(v, l, surface=true).equals(u))
+  moc2_reject(() => u.union(a, l))
+}
+
+///|
+test "MOC 2.0 malformed dimensions, overflows, overlaps and budgets" {
+  let l = MocLimits::default()
+  for
+    s in [
+      "", "30/0", "t62/0", "29/9223372036854775808", "29/1 0", "29/2-1", "0/0 29/1",
+      "t61/0 s29/1 t61/0 s29/2", "t61/1 s29/", "s29/1 t61/2", "t61/1 s29/0 t61/2",
+      "t61/s29/", "t61/-1", "s29/0\t1",
+    ] {
+    moc2_reject(() => Moc2::from_ascii(s, l))
+  }
+  for
+    s in [
+      "{\"29\":[01]}", "{\"29\":[3458764513820540928]}", "{\"t\":{\"61\":[1.0]}}",
+      "{\"29\":[],\"29\":[]}", "[{\"t\":{}}]", "{\"s\":{},\"t\":{}}",
+    ] {
+    moc2_reject(() => Moc2::from_json(s, l))
+  }
+  let small = MocLimits::new(5, 1, 200)
+  moc_expect_error(ResourceLimit, () => {
+    Moc2::from_ascii("t61/0 2 4 s29/1 3", small) |> ignore
+  })
+  moc_expect_error(ResourceLimit, () => {
+    Moc2::from_ascii("0/0-11", l).to_json(small) |> ignore
+  })
+}
+
+///|
+test "MOC 2.0 FITS rejects truncated or inconsistent tables" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1 s29/3", l)
+  let f = m.to_fits(l)
+  for i in [0, 2880, 5760, 5768, 5792] {
+    let data = f.to_array()
+    data[i] = 1
+    moc2_reject(() => Moc2::from_fits(Bytes::from_array(data), l))
+  }
+  moc2_reject(() => Moc2::from_fits(f[:5760].to_owned(), l))
+  moc_expect_error(InvalidData, () => m.to_fits(l, nuniq=true) |> ignore)
+  let data = Moc2::from_ascii("28/0", l).to_fits(l).to_array()
+  data[5767] = 1
+  moc2_reject(() => Moc2::from_fits(Bytes::from_array(data), l))
+}
+
+///|
+test "STMOC set sweep agrees with point truth tables across gaps and overlaps" {
+  let l = MocLimits::default()
+  let a = Moc2::from_ascii("t61/0-2 s29/1 3 t61/4-7 s29/4-6", l)
+  let b = Moc2::from_ascii("t61/1-4 s29/0-4 t61/6-8 s29/6", l)
+  let join = a.union(b, l)
+  let common = a.intersection(b, l)
+  let minus = a.difference(b, l)
+  let inverse = a.complement(l)
+  for t = 0; t < 10; t = t + 1 {
+    for p = 0; p < 9; p = p + 1 {
+      let x = (t < 3 && (p == 1 || p == 3)) ||
+        (t >= 4 && t < 8 && p >= 4 && p <= 6)
+      let y = (t >= 1 && t < 5 && p <= 4) || (t >= 6 && t <= 8 && p == 6)
+      let sky = Some(p.to_int64())
+      let tick = Some(t.to_int64())
+      assert_eq(join.contains(sky, tick), x || y)
+      assert_eq(common.contains(sky, tick), x && y)
+      assert_eq(minus.contains(sky, tick), x && !y)
+      assert_eq(inverse.contains(sky, tick), !x)
+    }
+  }
+  for m in [join, common, minus, inverse] {
+    assert_true(Moc2::from_fits(m.to_fits(l), l).equals(m))
+    assert_true(Moc2::from_ascii(m.to_ascii(l), l).equals(m))
+    assert_true(Moc2::from_json(m.to_json(l), l).equals(m))
+  }
+}
+
+///|
+test "coarsening preserves every footprint in a shared bin and charges work" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/0-4 s29/0 t61/5 s29/4 t61/6-9 s29/8", l)
+  let empty = Moc2::from_ascii("t59/ s28/", l)
+  let expected = Moc2::from_ascii("t59/0 s28/0 t59/1 s28/0-2 t59/2 s28/2", l)
+  assert_true(m.union(empty, l).equals(expected))
+  moc_expect_error(ResourceLimit, () => {
+    m.union(empty, MocLimits::new(1, 1, 0)) |> ignore
+  })
+}
+
+///|
+test "joint resolution is selected before any observation is discarded" {
+  let l = MocLimits::default()
+  let a = Moc2::from_ascii("t61/0s29/0", l)
+  let b = Moc2::from_ascii("t61/1 s29/3", l)
+  let c = Moc2::from_ascii("t60/0 s28/0", l)
+  assert_true(a.intersection_all([b, c], l).equals(c))
+  assert_true(b.intersection_all([c, a], l).equals(c))
+  assert_true(c.intersection_all([a, b], l).equals(c))
+  assert_true(a.intersection_all([], l).equals(a))
+  moc2_reject(() => a.intersection_all([Moc2::from_ascii("29/0", l)], l))
+}
+
+///|
+test "FITS required card layout, string types and declared vs stored depth" {
+  let l = MocLimits::default()
+  let narrow = Moc2::from_ascii("0/1", l).to_fits(l, nuniq=true)
+  for off in [80, 2880 + 3 * 80] {
+    let data = narrow.to_array()
+    for i = off; i < off + 80; i = i + 1 {
+      let tmp = data[i]
+      data[i] = data[i + 80]
+      data[i + 80] = tmp
+    }
+    moc2_reject(() => Moc2::from_fits(Bytes::from_array(data), l))
+  }
+  let data = narrow.to_array()
+  let misplaced = narrow.to_array()
+  misplaced[8] = 32
+  misplaced[9] = 61
+  moc2_reject(() => Moc2::from_fits(Bytes::from_array(misplaced), l))
+  let vers = 2880 + 10 * 80
+  data[vers + 10] = 32
+  data[vers + 19] = 32
+  moc2_reject(() => Moc2::from_fits(Bytes::from_array(data), l))
+  let deeper = narrow.to_array()
+  let order = 2880 + 14 * 80
+  deeper[order + 28] = 50
+  deeper[order + 29] = 57
+  assert_eq(
+    Moc2::from_fits(Bytes::from_array(deeper), l).to_ascii(l),
+    "0/1 29/",
+  )
+  deeper[5760] = 128
+  moc2_reject(() => Moc2::from_fits(Bytes::from_array(deeper), l))
+}

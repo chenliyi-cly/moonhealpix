@@ -8,10 +8,10 @@ MoonHEALPix 原创 MoonBit 代码采用 BSD-3-Clause，根目录 [LICENSE](LICEN
 | --- | --- | --- |
 | [astropy-healpix](https://github.com/astropy/astropy-healpix) | HEALPix 编号、球面分区、连续面坐标、标准邻域，以及双线性插值行为 | BSD-3-Clause；保留 Astropy Developers 版权及通知。以 MoonBit 实现公开 API，未嵌入上游 C、Python 或二进制运行库。 |
 | astropy-healpix 内含的 Astrometry.net 实现 | `cextern/astrometry.net/healpix.c` 的基础数学、面邻接及 RING/NESTED 算法 | BSD-3-Clause；保留 Astrometry.net Developers 版权及通知，不能仅用本项目版权替代。 |
-| [IVOA MOC 2.0，2022-07-27 推荐标准](https://www.ivoa.net/documents/MOC/20220727/REC-moc-2.0-20220727.pdf) | 第 4.3.2 节规范 ASCII 和附录 F 信息性 JSON；仅 ICRS 空间 order 0..13 | 用作格式规范引用，不把规范文本作为本项目原创代码重新许可。MOC 实现为本项目代码，不声称支持标准全部维度与格式。 |
+| [IVOA MOC 2.0，2022-07-27 推荐标准](https://www.ivoa.net/documents/MOC/20220727/REC-moc-2.0-20220727.pdf) | 第 4–7 节空间、时间、时空覆盖，ASCII、FITS 及附录 F 信息性 JSON | 用作格式规范引用，不把规范文本作为本项目原创代码重新许可。按规范自行实现。§5.1 的数字示例用于互操作测试，未附带规范文档或插图。 |
 | moonbitlang/core | 数学、容器和测试基础设施 | Apache-2.0，由官方 MoonBit 工具链提供；其许可独立于本项目 BSD-3-Clause。 |
 
-项目自行实现有类型校验的 API、预算、区间集合、目录树、凸球面多边形与保守覆盖、地图和统计，以及受限空间 MOC 的解析与集合运算。未复制 GPL HEALPix/healpy 实现，也不以 healpy 作为本次已经执行的独立验证来源。没有加入 FITS、球谐、时间或频率 MOC 实现。
+项目自行实现有类型校验的 API、预算、区间集合、目录树、凸球面多边形与保守覆盖、地图和统计，以及 MOC 2.0 的解析与集合运算。未复制 GPL HEALPix/healpy 实现，也不以 healpy 作为本次已经执行的独立验证来源。FITS 文件结构依据 [FITS 4.0](https://fits.gsfc.nasa.gov/standard40/fits_standard40aa-le.pdf) 实现。
 
 ## 固定源码记录
 
@@ -37,7 +37,7 @@ MoonHEALPix 原创 MoonBit 代码采用 BSD-3-Clause，根目录 [LICENSE](LICEN
 | Astropy | 8.0.2 | BSD-3-Clause | 单位转换和独立球面角距离。 |
 | NumPy | 2.5.4 | BSD-3-Clause | 数组、确定性抽样及测试生成；随分发包附带的其他通知仍适用。 |
 | spherical-geometry | 1.3.3 | BSD-3-Clause | 独立凸球面多边形包含判定。 |
-| mocpy | 0.21.0 | BSD-3-Clause，CDS 2018 | 空间 MOC 覆盖、最大层级和实际序列化结果互操作核验；没有复制其生产实现。 |
+| mocpy | 0.21.0 | BSD-3-Clause，CDS 2018 | 空间、时间和时空 MOC 覆盖、最大层级和实际序列化结果互操作核验；没有复制其生产实现。 |
 
 生成与核验入口：
 
@@ -54,3 +54,7 @@ Python 环境固定项见 [requirements-oracle.txt](requirements-oracle.txt)，�
 统计归约与修正双遍公式在本项目中以 MoonBit 原创实现，未复制外部统计库源码。
 `tools/generate_statistics_oracle.py` 仅使用 Python 标准库 `fractions.Fraction.from_float` 作精确有理数参考，
 不依赖第三方统计运行库，生成资料仅作测试。参考数学语义为加权总体方差 `sum(w*(x-mean)^2)/sum(w)`，不是样本估计。
+
+## 0.3.0 互操作材料
+
+[scripts/verify_moc2.py](scripts/verify_moc2.py) 使用 [mocpy 0.21.0](https://github.com/cds-astro/mocpy) 与 [Astropy 8.0.2](https://github.com/astropy/astropy)（均为 BSD-3-Clause）在临时目录生成、读取及核对 ASCII、JSON、FITS。未随包分发这两个工具的源码、轮子、库二进制或外部观测文件。另行分发这些工具时须核对相应版本许可和通知。既有 Astropy 与 Astrometry.net 通知仍随包保留。

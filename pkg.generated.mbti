@@ -191,8 +191,26 @@ pub fn Moc::max_order(Self) -> Int32
 pub fn Moc::pixel_set(Self) -> PixelSet raise HealpixError
 pub fn Moc::to_ascii(Self, MocLimits) -> String raise HealpixError
 pub fn Moc::to_json(Self, MocLimits) -> String raise HealpixError
+pub fn Moc::to_moc2(Self) -> Moc2
 pub fn Moc::union(Self, Self, MocLimits) -> Self raise HealpixError
 pub fn Moc::uniq(Self, MocLimits) -> Array[Int32] raise HealpixError
+
+type Moc2
+pub fn Moc2::complement(Self, MocLimits) -> Self raise HealpixError
+pub fn Moc2::contains(Self, Int64?, Int64?) -> Bool raise HealpixError
+pub fn Moc2::difference(Self, Self, MocLimits, surface? : Bool) -> Self raise HealpixError
+pub fn Moc2::equals(Self, Self) -> Bool
+pub fn Moc2::from_ascii(String, MocLimits, temporal? : Bool) -> Self raise HealpixError
+pub fn Moc2::from_fits(Bytes, MocLimits) -> Self raise HealpixError
+pub fn Moc2::from_json(String, MocLimits, temporal? : Bool) -> Self raise HealpixError
+pub fn Moc2::intersection(Self, Self, MocLimits, surface? : Bool) -> Self raise HealpixError
+pub fn Moc2::intersection_all(Self, Array[Self], MocLimits) -> Self raise HealpixError
+pub fn Moc2::space_order(Self) -> Int32?
+pub fn Moc2::time_order(Self) -> Int32?
+pub fn Moc2::to_ascii(Self, MocLimits) -> String raise HealpixError
+pub fn Moc2::to_fits(Self, MocLimits, nuniq? : Bool) -> Bytes raise HealpixError
+pub fn Moc2::to_json(Self, MocLimits) -> String raise HealpixError
+pub fn Moc2::union(Self, Self, MocLimits, surface? : Bool) -> Self raise HealpixError
 
 pub struct MocLimits {
   max_ranges : Int32

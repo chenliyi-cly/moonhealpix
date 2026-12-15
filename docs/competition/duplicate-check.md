@@ -79,8 +79,17 @@
 
 源码 blob、完整检索输出和取得时间的本地证据保存在仓库外验收目录。只做过源码阅读的相邻项目不声称运行过其测试。
 
-### 更新后的交付边界
+### 0.2.0 历史交付边界
 
 新增能力以成熟 astropy-healpix 1.1.3 的邻域/插值行为，以及 IVOA MOC 2.0 空间编码为基线。多边形仅支持一个开半球内的凸、短大圆边多边形。区域覆盖输出保守候选，`interior` 保证全内，`boundary` 可以有误报；不宣称解析精确求交或与 healpy inclusive/fact 策略返回完全相同集合。MOC 限 ICRS 空间 order 0..13、标准 ASCII 与附录 F 的信息性 JSON，不实现 FITS、时间或频率 MOC。
 
 天文目录查询、全球观测分箱、球面场重采样三个既有下游继续保留，并增加空间覆盖交换和任意方向采样。没有换题，也未复用相邻项目的代码或提交历史。受公开索引、模糊搜索及未发布代码限制，复查结论仅为：**在已记录检索范围内未发现成熟直接替代**。
+
+## 2026-12-14 · 0.3.0 时空覆盖复查
+
+以 HEALPix、STMOC、TMOC、IVOA、NUNIQ、MOCORD_S、FITS 复查 MoonCakes 的 `moon search`（每词最多 100 个结果），在 GitHub MoonBit 仓库检索 HEALPix、STMOC、IVOA、NUNIQ、FITS，并核对永久项目登记。排除本库旧版本，复核两个相邻项目的 README、公开接口、实现和测试。
+
+- `cosettese/MoonAstroFITS`（b84398fe），`table.mbt`、`table_test.mbt` 处理通用表结构和混合列行读写。
+- `DWS-ai-nb/moonfits`（ca755948），`archive.mbt`、`archive_wbtest.mbt` 处理归档寻址、图像切片及列投影。
+
+两者与本库共享 FITS 容器知识。本次对比的核心是多阶球面覆盖、时间与天空足迹配对、按观测阶数求交及 MOC 编码。未运行相邻项目的测试。在已记录检索范围内未发现成熟直接替代。

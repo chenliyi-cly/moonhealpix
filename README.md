@@ -1,9 +1,9 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.2.3** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、ICRS 空间 MOC、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.0** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
-- 已验证工具链：`moonc 0.10.22+124d61d05`、`moon 0.1.20261119`、`moonrun 0.1.20261119`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
+- 已验证工具链：`moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
 - 接口以 [公开声明](pkg.generated.mbti) 为准；另见 [架构](docs/architecture.md)、[安全边界](SECURITY.md)、[第三方来源](THIRD_PARTY.md) 和 [更新日志](CHANGELOG.md)。
 
 ## 安装、运行与导入
@@ -11,7 +11,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.2.3** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.2.3
+moon add chenliyi-cly/moonhealpix@0.3.0
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -27,16 +27,17 @@ moon run examples/catalog --target js
 moon run examples/observations --target js
 moon run examples/simulation --target js
 moon run examples/spatial --target js
+moon run examples/moc2 --target js
 ```
 
-在使用方包的 `moon.pkg` 中导入模块；可执行包同时声明 `options(is_main: true)`：
+在使用方包的 `moon.pkg` 中导入模块；可执行包同时声明 `pkgtype(kind: "executable")`：
 
 ```moonbit
 import {
   "chenliyi-cly/moonhealpix" @hp,
 }
 
-options(is_main: true)
+pkgtype(kind: "executable")
 ```
 
 可执行入口采用 `fn main { ... }`。多数构造与查询会抛出 `HealpixError`，完整示例如下：
@@ -149,26 +150,55 @@ MOC 保存的是输入的离散像素覆盖。将保守候选转换成 MOC，不
 | `nside=8192`，编号 `268435456` 的像素中心，零半径查询 | 命中该中心，访问 352 次；网格共有 805306368 个像素，无需创建全图数组。 |
 | `nside=64` 目录，12000 个确定性分布源，以第 6000 个源为中心、半径 `0.02` 弧度 | 命中 1，访问树节点 249，逐项检查源 1；工作计数为 250，结果与逐源暴力检查一致。 |
 
-## 空间 MOC 的格式范围
+## 工作流五：按观测时间筛选天空覆盖
 
-本实现支持 **IVOA MOC 2.0 的 ICRS 空间子集，层级仅为 `0..13`**。提供规范第 4.3.2 节的 ASCII 编码，以及**附录 F 的信息性 JSON 编码**。不支持 FITS、时间、频率或时空 MOC，也不声称覆盖 MOC 2.0 的全部格式与能力。
+望远镜在两个时刻拍到了不同的区域。如果分别合并时间和天区，就会把第二次才出现的像素误算到第一次观测里。[可运行示例](examples/moc2/main.mbt) 用 `Moc2` 保留每次观测的足迹，求交后写入 FITS 再读回。把下方入口放入上文的使用方包即可复现。
 
-- 构造：`from_cells`、`from_uniq`、`from_pixel_set`；后者要求 NESTED，并检查声明层级是否能无损表达输入覆盖。
-- 运算：并、交、差、补集；`equals` 比较覆盖，忽略声明最大层级的差异。
-- 表示：内部使用 order 13 的规范区间，另存声明的 `max_order`，兄弟合并与空集仍保留该元数据。
-- ASCII：按层级及编号递增，编号范围两端包含，与 `PixelRange` 的半开区间不同；允许可选的 `s` 前缀，分隔符为普通空格、回车及换行，不接受制表符。
-- JSON：接收层级到编号数组的对象，或仅含 `s` 的空间包装对象；输出为不带包装的层级对象，编号逐项列出。解析器拒绝重复键、重叠单元、非整数编号和额外维度等非法内容。
-- `MocLimits::new(max_ranges, max_cells, max_chars)` 分别限制规范化前的候选区间、物化单元和文本 UTF-16 代码单元数；默认值也是硬上限：`100000、100000、4194304`。允许零预算，超限抛出 `ResourceLimit`，不会静默截断。
+```moonbit
+fn main {
+  try {
+    let limits = @hp.MocLimits::default()
+    let visits = @hp.Moc2::from_ascii("t61/1 s29/0-2 t61/3 s28/0", limits)
+    let mask = @hp.Moc2::from_ascii("t61/1-3 s29/2-3", limits)
+    let hits = visits.intersection(mask, limits)
+    assert_true(hits.contains(Some(2L), Some(1L)))
+    assert_false(hits.contains(Some(3L), Some(1L)))
+    assert_true(hits.contains(Some(3L), Some(3L)))
+    let file = hits.to_fits(limits)
+    let saved = @hp.Moc2::from_fits(file, limits)
+    assert_true(saved.equals(hits))
+    println(saved.to_ascii(limits))
+  } catch {
+    error => abort("MOC 2.0: \{error}")
+  }
+}
+```
+
+结果是 `t61/1 s29/2 t61/3 s29/2-3 t61/ s29/`。像素 3 只在时刻 3 命中。末尾空标记保留两个轴的最大阶数，不增加观测。
+
+### IVOA MOC 2.0 覆盖交换
+
+项目以完整支持 [IVOA MOC 2.0](https://www.ivoa.net/documents/MOC/20220727/REC-moc-2.0-20220727.pdf) 为交付目标，按第 4–7 节实现三种覆盖、规范编码和集合运算。下表列出当前接口的交换范围。
+
+| 模型 | 坐标与索引 | 交换格式 |
+|---|---|---|
+| SMOC | ICRS、HEALPix NESTED，空间 0–29 阶 | ASCII、FITS NUNIQ 或 RANGE、附录 F JSON |
+| TMOC | 太阳系质心、TCB，自 JD 0 起的微秒，时间 0–61 阶 | ASCII、FITS RANGE、附录 F JSON |
+| STMOC | 每段时间绑定自己的空间覆盖 | 交替的 `t` / `s`、FITS 标记 RANGE、附录 F 配对 JSON |
+
+- `from_ascii` 和 `from_json` 默认把无标签的单轴输入读作空间。无标签时间输入传 `temporal=true`。`to_ascii` 的区间包含两端。JSON 是信息性编码，编号可能超过 2⁵³，请直接传入原始文本，避免先用浮点数解析。
+- `contains(pixel29, micros)` 使用绝对最细阶的整数，缺失的维度传 `None`。`space_order()` 和 `time_order()` 返回声明阶数。`Moc2::equals` 同时比较阶数与覆盖。
+- 观测覆盖的并、交、差按各轴较粗分辨率计算。三份以上求交用 `intersection_all`，先统一到全体的最粗阶。几何表面运算传 `surface=true` 保留细节。补集相对该模型的完整域计算。
+- `to_fits` 默认输出 RANGE，空间可传 `nuniq=true`。`from_fits` 接收空主 HDU 和一个单列二进制表组成的专用文件，上限 4 MiB。`MocLimits` 的区间工作量、物化单元数、文本 UTF-16 长度默认上限为 100000、100000、4194304。超限抛出 `ResourceLimit`。
+- `Grid`、稠密地图及兼容接口 `Moc` 沿用 0–13 阶。通过 `Moc::to_moc2()` 可无损提升。高阶和时间数据直接用 `Moc2`，无需分配全天数组。
 
 ## 验证、资源与支持边界
 
-2026-11-25 的本地质量门禁已通过：`wasm-gc`、`wasm`、`js` 三个目标各通过 **763 项测试**，四个示例也在每个目标上全部通过。验证包括单元测试、数学不变量、暴力查询对照及独立上游资料。普通 MoonBit 测试使用静态资料，无需 Python 或联网。独立参考包括 `astropy-healpix 1.1.3` 的索引、八邻域和插值，`spherical-geometry 1.3.3` 的多边形包含判定，以及 `mocpy 0.21.0` 对空间 MOC 覆盖和最大层级的核验。邻域和插值覆盖 `nside=1、2、4、16、8192`。具体来源、许可证和生成器见 [第三方说明](THIRD_PARTY.md)。往返测试与独立参考分别承担不同验证职责，有限样本不等于对所有输入的证明。
+0.3.0 在 JS、Wasm、Wasm-GC 各通过 816 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
 
-网格索引上限不等于稠密地图可用上限。最大网格若仅按每像素八字节计算已需 6 GiB，实际可选值布局、统计工作数组及副本会增加内存。资源预算不是超时或字节沙箱；应用仍需限制输入、并发和宿主资源。
+[持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 
-[持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装 `moon 0.1.20261119`，随后严格核对 `moonc 0.10.22+124d61d05`、`moon 0.1.20261119`、`moonrun 0.1.20261119`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及四个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
-
-本库使用浮点几何，不提供精确实数求交、坐标参考系转换、FITS 读写、球谐变换或完整 healpy 接口。
+本库使用浮点几何，不提供精确实数求交、坐标参考系转换、通用 FITS 图像编辑、球谐变换或完整 healpy 接口。
 
 ## 统计数值语义（0.2.3 修复）
 

@@ -43,3 +43,4 @@ jobs:
           moon run examples/observations --target ${{ matrix.target }}
           moon run examples/simulation --target ${{ matrix.target }}
           moon run examples/spatial --target ${{ matrix.target }}
+          moon run examples/moc2 --target ${{ matrix.target }}
