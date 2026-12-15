@@ -13,7 +13,8 @@
 | `ranges.mbt`、`coverage.mbt` | 半开区间集合、代数、层级展开与压缩。 |
 | `query.mbt`、`regions.mbt` | 沿纬圈的圆与经纬框中心选择。 |
 | `polygon.mbt`、`cell_caps.mbt`、`spatial_query.mbt` | 凸球面多边形、完整像素包围圆、NESTED 层级中心查询和保守覆盖。 |
-| `moc.mbt` | 受限 ICRS 空间 MOC、元数据、集合运算、ASCII / JSON 解析与输出。 |
+| `moc.mbt` | 旧版 `Moc` 的 ICRS 网格适配、元数据、集合运算与文本编解码。 |
+| `moc2*.mbt` | 64 位空间、时间及时空覆盖，按分辨率进行集合运算，读写 ASCII、FITS 和 JSON。 |
 | `catalog.mbt`、`catalog_tree.mbt` | 稀疏源桶、真实源包围圆树、锥形查询及计数图。 |
 | `maps.mbt`、`map_order.mbt`、`binning.mbt`、`resample.mbt` | 稠密可缺失地图、编号重排、掩膜、统计和层级重采样。 |
 

@@ -6,6 +6,8 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.0** 版本�
 - 已验证工具链：`moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
 - 接口以 [公开声明](pkg.generated.mbti) 为准；另见 [架构](docs/architecture.md)、[安全边界](SECURITY.md)、[第三方来源](THIRD_PARTY.md) 和 [更新日志](CHANGELOG.md)。
 
+开发中使用 AI 辅助算法实现、测试与文档编写，详见 [AI 使用说明](AI_USAGE.md)。索引和插值参考 astropy-healpix 及 Astrometry.net，原始通知保存在 [LICENSES](LICENSES)。
+
 ## 安装、运行与导入
 
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
@@ -20,6 +22,7 @@ moon add chenliyi-cly/moonhealpix@0.3.0
 moonc -v
 moon version
 moon check
+moon build --target js --deny-warn
 moon test --target js
 moon test --target wasm
 moon test --target wasm-gc
