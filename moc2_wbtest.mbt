@@ -243,3 +243,74 @@ test "FITS required card layout, string types and declared vs stored depth" {
   deeper[5760] = 128
   moc2_reject(() => Moc2::from_fits(Bytes::from_array(deeper), l))
 }
+
+///|
+/// Replace or insert one header card of a spatial MOC written by to_fits.
+fn moc2_card(data : Bytes, slot : Int32, key : String, value : String) -> Bytes {
+  let buf = data.to_array()
+  let cards = []
+  fits_card(cards, key, value)
+  if slot == 15 {
+    fits_card(cards, "END", "")
+  }
+  let offset = if slot < 0 { 80 } else { 2880 + 80 * slot }
+  for i, byte in cards {
+    buf[offset + i] = byte
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+test "FITS decimal identity scaling preserves exact integer endpoints" {
+  let l = MocLimits::default()
+  for (text, uniq) in [("29/9007199254740993", false), ("12/555", true)] {
+    let m = Moc2::from_ascii(text, l)
+    let data = m.to_fits(l, nuniq=uniq)
+    for value in ["1.0", "+01", "10.D-1", ".001E+3", "+1.0E0", "0001."] {
+      let buf = moc2_card(data, 15, "TSCAL1", value)
+      assert_true(Moc2::from_fits(buf, l).equals(m))
+    }
+    for value in ["0.0", "-0.E+3", "+.0D-3", "-0", "0E999999999999"] {
+      let buf = moc2_card(data, 15, "TZERO1", value)
+      assert_true(Moc2::from_fits(buf, l).equals(m))
+    }
+  }
+}
+
+///|
+test "FITS non-identity and malformed scaling cannot round into acceptance" {
+  let l = MocLimits::default()
+  let data = Moc2::from_ascii("29/1", l).to_fits(l)
+  for
+    value in [
+      "1.00000000000000001", "0.99999999999999999", "-1", "1E1", "1E-1", "0", "1E+",
+      "1.0.0", "1e0", "1 D0", "1D9999999999999", "'1'",
+    ] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(data, 15, "TSCAL1", value), l))
+  }
+  for value in ["1E-400", "0.01", "-1", ".", "E0", "0D-", "00..", "NaN", ""] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(data, 15, "TZERO1", value), l))
+  }
+}
+
+///|
+test "FITS integer header values and scalar column repeat counts" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("12/555", l)
+  let data = m.to_fits(l)
+  for value in ["+8", "08", "-032", "+0064"] {
+    assert_true(
+      Moc2::from_fits(moc2_card(data, -1, "BITPIX", value), l).equals(m),
+    )
+  }
+  for value in ["-8", "-16", "65", "8.", "--32", "+-8"] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(data, -1, "BITPIX", value), l))
+  }
+  for (uniq, value) in [(false, "'01K'"), (true, "'001J'"), (true, "'J'")] {
+    let buf = moc2_card(m.to_fits(l, nuniq=uniq), 8, "TFORM1", value)
+    assert_true(Moc2::from_fits(buf, l).equals(m))
+  }
+  for value in ["'0K'", "'02K'", "'01'", "'K1'", "'1D'", "'01K1'", "''"] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(data, 8, "TFORM1", value), l))
+  }
+}

@@ -46,11 +46,20 @@ def verify(tmp):
         temporal = 'true' if kind is TimeMOC else 'false'
         for uniq in ([False, True] if kind is MOC else [False]):
             stream = io.BytesIO()
-            ref.serialize(format='fits', v1_compatible=uniq).writeto(stream)
+            hdus = ref.serialize(format='fits', v1_compatible=uniq)
+            hdus.writeto(stream)
+            # Explicit identity scaling is equivalent to the omitted defaults.
+            # Compare coverage without converting 64-bit endpoints to floats.
+            hdus[1].header['TSCAL1'] = 1.0
+            hdus[1].header['TZERO1'] = 0.0
+            explicit = io.BytesIO()
+            hdus.writeto(explicit, output_verify='exception')
+            scaled = base64.b64encode(explicit.getvalue()).decode('ascii')
             blob = base64.b64encode(stream.getvalue()).decode('ascii')
             ascii_input = json.dumps(ref.to_string())
             json_input = json.dumps(ref.to_string(format='json'))
             lines.extend(['{', f'let m = @hp.Moc2::from_fits(@base64.decode("{blob}"), l)',
+                          f'assert_true(m.equals(@hp.Moc2::from_fits(@base64.decode("{scaled}"), l)))',
                           f'assert_true(m.equals(@hp.Moc2::from_ascii({ascii_input}, l, temporal={temporal})))',
                           f'assert_true(m.equals(@hp.Moc2::from_json({json_input}, l, temporal={temporal})))',
                           'println(m.to_ascii(l))', 'println(m.to_json(l))',

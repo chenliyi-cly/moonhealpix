@@ -1,6 +1,6 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.0** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.1** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
 - 已验证工具链：`moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
@@ -13,7 +13,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.0** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.3.0
+moon add chenliyi-cly/moonhealpix@0.3.1
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -192,12 +192,12 @@ fn main {
 - `from_ascii` 和 `from_json` 默认把无标签的单轴输入读作空间。无标签时间输入传 `temporal=true`。`to_ascii` 的区间包含两端。JSON 是信息性编码，编号可能超过 2⁵³，请直接传入原始文本，避免先用浮点数解析。
 - `contains(pixel29, micros)` 使用绝对最细阶的整数，缺失的维度传 `None`。`space_order()` 和 `time_order()` 返回声明阶数。`Moc2::equals` 同时比较阶数与覆盖。
 - 观测覆盖的并、交、差按各轴较粗分辨率计算。三份以上求交用 `intersection_all`，先统一到全体的最粗阶。几何表面运算传 `surface=true` 保留细节。补集相对该模型的完整域计算。
-- `to_fits` 默认输出 RANGE，空间可传 `nuniq=true`。`from_fits` 接收空主 HDU 和一个单列二进制表组成的专用文件，上限 4 MiB。`MocLimits` 的区间工作量、物化单元数、文本 UTF-16 长度默认上限为 100000、100000、4194304。超限抛出 `ResourceLimit`。
+- `to_fits` 默认输出 RANGE，空间可传 `nuniq=true`。`from_fits` 接收空主 HDU 和一个单列二进制表组成的专用文件，上限 4 MiB。列值须为未缩放的整数；可显式写出等于 1 的 `TSCAL1` 和等于 0 的 `TZERO1`，包括 `1.0`、`0.0` 和等价的 `E` / `D` 指数写法。不支持非恒等变换或 `TNULL1`。`MocLimits` 的区间工作量、物化单元数、文本 UTF-16 长度默认上限为 100000、100000、4194304。超限抛出 `ResourceLimit`。
 - `Grid`、稠密地图及兼容接口 `Moc` 沿用 0–13 阶。通过 `Moc::to_moc2()` 可无损提升。高阶和时间数据直接用 `Moc2`，无需分配全天数组。
 
 ## 验证、资源与支持边界
 
-0.3.0 在 JS、Wasm、Wasm-GC 各通过 816 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
+0.3.1 在 JS、Wasm、Wasm-GC 各通过 819 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
 
 [持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 

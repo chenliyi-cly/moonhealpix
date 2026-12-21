@@ -258,16 +258,101 @@ fn fits_field(
 }
 
 ///|
-fn fits_num(h : Map[String, String], key : String) -> Int32 raise HealpixError {
+fn fits_num(
+  h : Map[String, String],
+  key : String,
+  signed~ : Bool = false,
+) -> Int32 raise HealpixError {
   let r : MocReader = { text: fits_field(h, key), pos: 0, }
-  if r.peek() == 43 {
+  let negative = r.peek() == 45
+  if negative || r.peek() == 43 {
     r.pos += 1
   }
   let n = r.number(false)
-  if r.peek() != -1 {
+  if r.peek() != -1 || (negative && !signed && n != 0) {
     raise InvalidData
   }
-  n
+  if negative {
+    -n
+  } else {
+    n
+  }
+}
+
+///|
+/// FITS 4.0 section 7.3: an omitted repeat count means one element.
+fn fits_scalar_width(form : String) -> Int32 raise HealpixError {
+  let r : MocReader = { text: form, pos: 0, }
+  if r.peek() >= 48 && r.peek() <= 57 && r.number(false) != 1 {
+    raise InvalidData
+  }
+  if r.pos + 1 != form.length() {
+    raise InvalidData
+  }
+  match r.peek() {
+    75 => 8 // K
+    74 => 4 // J
+    _ => raise InvalidData
+  }
+}
+
+///|
+/// Test FITS decimal metadata exactly, without rounding a non-identity
+/// transform into one (or underflowing a nonzero offset to zero).
+fn fits_identity_value(text : String, one~ : Bool) -> Bool {
+  let r : MocReader = { text, pos: 0, }
+  if r.peek() == 45 && one {
+    return false
+  }
+  if r.peek() == 43 || r.peek() == 45 {
+    r.pos += 1
+  }
+  let mut digits = 0
+  let mut point = -1
+  let mut unit = -1
+  while true {
+    let c = r.peek()
+    if c == 46 && point < 0 {
+      point = digits
+    } else if c >= 48 && c <= 57 {
+      if c != 48 {
+        if !one || c != 49 || unit >= 0 {
+          return false
+        }
+        unit = digits
+      }
+      digits += 1
+    } else {
+      break
+    }
+    r.pos += 1
+  }
+  if digits == 0 || (one && unit < 0) {
+    return false
+  }
+  let mut exponent = 0
+  if r.peek() == 69 || r.peek() == 68 { // E or D
+    r.pos += 1
+    let negative = r.peek() == 45
+    if negative || r.peek() == 43 {
+      r.pos += 1
+    }
+    let start = r.pos
+    while r.peek() >= 48 && r.peek() <= 57 {
+      // A card has at most 70 value characters. A larger shift can
+      // never produce one, but a zero mantissa is still exactly zero.
+      exponent = (exponent * 10 + r.peek() - 48).min(80)
+      r.pos += 1
+    }
+    if start == r.pos {
+      return false
+    }
+    if negative {
+      exponent = -exponent
+    }
+  }
+  let decimal = if point < 0 { digits } else { point }
+  r.peek() == -1 && (!one || decimal + exponent == unit + 1)
 }
 
 ///|
@@ -376,7 +461,7 @@ pub fn Moc2::from_fits(
   let p = r.header("SIMPLE")
   if fits_field(p, "SIMPLE") != "T" ||
     fits_num(p, "NAXIS") != 0 ||
-    !["8", "16", "32", "64", "-32", "-64"].contains(fits_field(p, "BITPIX")) {
+    ![8, 16, 32, 64, -32, -64].contains(fits_num(p, "BITPIX", signed=true)) {
     raise InvalidData
   }
   let h = r.header("XTENSION")
@@ -388,8 +473,8 @@ pub fn Moc2::from_fits(
     fits_num(h, "GCOUNT") != 1 ||
     fits_field(h, "MOCVERS") != "2.0" ||
     h.contains("TNULL1") ||
-    h.get_or_default("TZERO1", "0") != "0" ||
-    h.get_or_default("TSCAL1", "1") != "1" {
+    !fits_identity_value(h.get_or_default("TZERO1", "0"), one=false) ||
+    !fits_identity_value(h.get_or_default("TSCAL1", "1"), one=true) {
     raise InvalidData
   }
   let dim = fits_field(h, "MOCDIM")
@@ -416,11 +501,7 @@ pub fn Moc2::from_fits(
     }
     o
   }
-  let width = match fits_field(h, "TFORM1") {
-    "1K" | "K" => 8
-    "1J" | "J" => 4
-    _ => raise InvalidData
-  }
+  let width = fits_scalar_width(fits_field(h, "TFORM1"))
   let n = fits_num(h, "NAXIS2")
   if fits_num(h, "NAXIS1") != width ||
     n > (data.length() - r.pos) / width ||
