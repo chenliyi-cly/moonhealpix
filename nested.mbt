@@ -16,23 +16,49 @@ fn projection_floor(x : Double, offset : Double) -> Int32 {
 }
 
 ///|
+// At a grid meridian multiplication by 2/pi can round adjacent radians
+// to exactly the same phase. Compare in the input unit against the same
+// half-steps used by face_lonlat. Use the finest grid for every level so
+// a point keeps the same side when the resolution changes.
+fn grid_phase(lon : Double) -> Double {
+  let phase = lon * (2.0 / @math.PI)
+  let steps = 2.0 * 8192.0
+  let nearest = @math.round(phase * steps) / steps
+  let edge = nearest * (@math.PI / 2.0)
+  if lon == edge {
+    nearest
+  } else if phase == nearest {
+    let side = if lon < edge { -1L } else { 1L }
+    (phase.reinterpret_as_int64() + side).reinterpret_as_double()
+  } else {
+    phase
+  }
+}
+
+///|
 // Decide edge ownership once for both orderings. Keep longitude local to
 // its quadrant so adding a large phase cannot erase a small edge offset.
 fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
   let z = @math.sin(point.lat)
   let za = z.abs()
-  let tt = point.lon * (2.0 / @math.PI)
+  let tt = grid_phase(point.lon)
   let sector = @math.floor(tt).to_int().min(3)
   let tp = tt - sector.to_double()
   let n = self.nside
   if za <= 2.0 / 3.0 {
-    // The two projected edges differ by at most n. Subtract the
-    // distance to the polar transition before adding the integer offset:
-    // floor(x + n) in floating point can round a west neighbour east.
+    // Measure from the nearer latitude anchor. Near the equator, rounding
+    // 0.5 - 0.75*abs(z) first can erase the entire latitude displacement.
+    // For n=1 the equatorial anchor is a half-step, not an integer.
     let x = n.to_double() * tp
-    let d = n.to_double() * (0.5 - 0.75 * za)
-    let lo = projection_floor(x, d)
-    let hi = n + projection_floor(x, -d)
+    let (lo, hi) = if za < 1.0 / 3.0 && (n > 1 || tp >= 0.25) {
+      let y = n.to_double() * (0.75 * za)
+      let u = if n == 1 { x - 0.5 } else { x }
+      let anchor = (n + 1) / 2
+      (anchor + projection_floor(u, -y), anchor + projection_floor(u, y))
+    } else {
+      let d = n.to_double() * (0.5 - 0.75 * za)
+      (projection_floor(x, d), n + projection_floor(x, -d))
+    }
     let (jp, jm) = if z < 0.0 { (hi, lo) } else { (lo, hi) }
     let face = if jp / n == jm / n {
       4 + (sector + jp / n) % 4

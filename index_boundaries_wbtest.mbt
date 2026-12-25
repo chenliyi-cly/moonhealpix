@@ -68,3 +68,46 @@ test "equatorial sector boundaries preserve the immediate western neighbour" {
     }
   }
 }
+
+///|
+test "all equatorial meridians keep their immediate western and eastern neighbours" {
+  for level = 1; level <= 13; level = level + 1 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    let start = 6 * n * n - 2 * n
+    for k = 1; k < 4 * n; k = k + 1 {
+      let lon = k.to_double() * @math.PI / (2 * n).to_double()
+      for delta in [-1L, 0L, 1L] {
+        let p = LonLat::new(
+          (lon.reinterpret_as_int64() + delta).reinterpret_as_double(),
+          0.0,
+        )
+        let expected = start + k - (if delta < 0L { 1 } else { 0 })
+        assert_eq(g.lonlat_to_ring(p), expected)
+        assert_eq(g.nested_to_ring(g.lonlat_to_nested(p)), expected)
+      }
+    }
+  }
+}
+
+///|
+test "a latitude just north or south of an equatorial vertex selects its adjacent ring" {
+  for level = 0; level <= 13; level = level + 1 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    let start = 6 * n * n - 2 * n
+    for k in [0, n, 3 * n, 4 * n - 1] {
+      let lon = if n == 1 {
+        (2 * k + 1).to_double() * @math.PI / 4.0
+      } else {
+        k.to_double() * @math.PI / (2 * n).to_double()
+      }
+      for sign in [-1, 1] {
+        let p = LonLat::new(lon, sign.to_double() * 1.0e-18)
+        let expected = start - sign * 4 * n + k
+        assert_eq(g.lonlat_to_ring(p), expected)
+        assert_eq(g.nested_to_ring(g.lonlat_to_nested(p)), expected)
+      }
+    }
+  }
+}
