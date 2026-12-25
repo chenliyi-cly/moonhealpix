@@ -165,10 +165,10 @@ pub fn Grid::ring_center(
   pixel : Int32,
 ) -> LonLat raise HealpixError {
   let r = self.pixel_ring(pixel)
+  let phase = 2 * (pixel - r.start) +
+    (if r.first_longitude == 0.0 { 0 } else { 1 })
   {
-    lon: wrap_longitude(
-      r.first_longitude + (pixel - r.start).to_double() * r.longitude_step(),
-    ),
+    lon: deg_to_rad(phase.to_double() * 180.0 / r.count.to_double()),
     lat: r.latitude,
   }
 }

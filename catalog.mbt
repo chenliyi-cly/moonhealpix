@@ -12,10 +12,10 @@ struct CatalogBin {
 /// Caps enclose the actual sources in each bin, avoiding guessed pixel radii.
 pub struct Catalog {
   grid : Grid
-  sources : Array[LonLat]
-  indices : Array[(Int32, Int32)]
-  bins : Array[CatalogBin]
-  tree : Array[CatalogNode]
+  priv sources : Array[LonLat]
+  priv indices : Array[(Int32, Int32)]
+  priv bins : Array[CatalogBin]
+  priv tree : Array[CatalogNode]
 }
 
 ///|

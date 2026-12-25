@@ -4,7 +4,7 @@
 pub struct ScalarMap {
   grid : Grid
   ordering : Ordering
-  data : Array[Double?]
+  priv data : Array[Double?]
 }
 
 ///|
@@ -152,7 +152,7 @@ pub fn Summary::maximum(self : Summary) -> Double {
 }
 
 ///|
-/// Deterministic corrected two-pass population variance and compensated sum.
+/// Population variance and sum use exact dyadic accumulation before rounding.
 /// Empty maps return None; reductions do not depend on pixel iteration order.
 /// Arithmetic overflow is a typed error instead of silently returning infinity.
 pub fn ScalarMap::summary(self : ScalarMap) -> Summary? raise HealpixError {

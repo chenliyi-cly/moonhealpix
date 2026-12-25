@@ -71,7 +71,7 @@ fn build_catalog_tree(
 ///|
 /// Exact source matches with observable, deterministic pruning work.
 pub struct CatalogSearch {
-  hits : Array[SourceHit]
+  priv hits : Array[SourceHit]
   visited_nodes : Int32
   tested_sources : Int32
 }

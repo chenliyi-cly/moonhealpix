@@ -32,25 +32,36 @@ pub fn ScalarMap::resample(
   let data : Array[Double?] = Array::make(target.npix, None)
   if target.level < self.grid.level {
     let bits = 2 * (self.grid.level - target.level)
-    let counts = Array::make(target.npix, 0)
-    let sums = Array::makei(target.npix, _ => StableTotal::new())
-    // Always reduce in NESTED child order, independent of storage ordering.
-    for nested = 0; nested < self.grid.npix; nested = nested + 1 {
-      let p = self.grid.convert(nested, Nested, self.ordering)
-      if self.data[p] is Some(value) {
-        let parent = nested >> bits
-        sums[parent].add(value)
-        counts[parent] = counts[parent] + 1
+    // NESTED children form one contiguous interval per parent. Only one
+    // exact accumulator is live, even for a large target. Align it to each
+    // smaller binary unit before adding, and round after division for Mean.
+    for parent = 0; parent < target.npix; parent = parent + 1 {
+      let mut base = 971
+      let mut total = 0N
+      let mut count = 0
+      let end = (parent + 1) << bits
+      for child = parent << bits; child < end; child = child + 1 {
+        let p = self.grid.convert(child, Nested, self.ordering)
+        if self.data[p] is Some(value) {
+          count += 1
+          if value != 0.0 {
+            let e = unit_exponent(value)
+            if e < base {
+              if !total.is_zero() {
+                total = total << (base - e)
+              }
+              base = e
+            }
+            total = total + aligned_integer(value, base)
+          }
+        }
       }
-    }
-    for p = 0; p < target.npix; p = p + 1 {
-      if counts[p] > 0 {
-        data[p] = Some(
-          match mode {
-            Sum => sums[p].value()
-            Mean => sums[p].value() / counts[p].to_double()
-          },
-        )
+      if count > 0 {
+        let divisor = match mode {
+          Sum => 1N
+          Mean => @bigint.BigInt::from_int(count)
+        }
+        data[parent] = Some(rounded_ratio(total, divisor, base))
       }
     }
   } else {

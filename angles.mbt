@@ -44,16 +44,25 @@ fn clamp(x : Double, lo : Double, hi : Double) -> Double {
 }
 
 ///|
-fn wrap_longitude(lon : Double) -> Double {
-  let period = 2.0 * @math.PI
-  let r = lon % period
-  if r < 0.0 {
-    r + period
-  } else if r >= period {
+fn wrap_angle(value : Double, period : Double) -> Double {
+  let r = value % period
+  let y = if r < 0.0 { r + period } else { r }
+  // A tiny negative remainder can round up to the period on addition.
+  if y >= period || y == 0.0 {
     0.0
   } else {
-    r
+    y
   }
+}
+
+///|
+fn wrap_longitude(lon : Double) -> Double {
+  wrap_angle(lon, 2.0 * @math.PI)
+}
+
+///|
+fn deg_to_rad(degrees : Double) -> Double {
+  degrees * (@math.PI / 180.0)
 }
 
 ///|
@@ -69,7 +78,7 @@ pub fn LonLat::degrees(lon : Double, lat : Double) -> LonLat raise HealpixError 
   if !finite(lon) || !finite(lat) || lat.abs() > 90.0 {
     raise InvalidAngle
   }
-  LonLat::new(lon % 360.0 * @math.PI / 180.0, lat * @math.PI / 180.0)
+  LonLat::new(deg_to_rad(wrap_angle(lon, 360.0)), deg_to_rad(lat))
 }
 
 ///|
@@ -152,7 +161,7 @@ pub fn Vector::separation(self : Vector, other : Vector) -> Double {
   let x = self.y * other.z - self.z * other.y
   let y = self.z * other.x - self.x * other.z
   let z = self.x * other.y - self.y * other.x
-  @math.atan2((x * x + y * y + z * z).sqrt(), self.dot(other))
+  @math.atan2(@math.hypot(@math.hypot(x, y), z), self.dot(other))
 }
 
 ///|

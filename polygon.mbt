@@ -2,18 +2,22 @@
 /// A closed convex minor-arc polygon contained in an open hemisphere.
 /// Vertex winding may be either direction. Non-convex, duplicate and antipodal
 /// edges are rejected instead of silently reinterpreted as a different region.
-pub struct SphericalPolygon {
+struct SphericalPolygon {
   vertices : Array[Vector]
   normals : Array[Vector]
 }
 
 ///|
 fn cross_unit(a : Vector, b : Vector) -> Vector raise HealpixError {
-  Vector::new(
-    a.y * b.z - a.z * b.y,
-    a.z * b.x - a.x * b.z,
-    a.x * b.y - a.y * b.x,
-  )
+  // (a+b) cross (b-a) = 2(a cross b). Forming the short chord first
+  // avoids subtracting two large, nearly equal products for a short edge.
+  let sx = a.x + b.x
+  let sy = a.y + b.y
+  let sz = a.z + b.z
+  let dx = b.x - a.x
+  let dy = b.y - a.y
+  let dz = b.z - a.z
+  Vector::new(sy * dz - sz * dy, sz * dx - sx * dz, sx * dy - sy * dx)
 }
 
 ///|

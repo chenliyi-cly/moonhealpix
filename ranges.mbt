@@ -44,7 +44,7 @@ pub fn PixelRange::length(self : PixelRange) -> Int32 {
 pub struct PixelSet {
   grid : Grid
   ordering : Ordering
-  spans : Array[PixelRange]
+  priv spans : Array[PixelRange]
 }
 
 ///|

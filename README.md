@@ -1,9 +1,9 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.1** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.0** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
-- 已验证工具链：`moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
+- 已验证工具链：`moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
 - 接口以 [公开声明](pkg.generated.mbti) 为准；另见 [架构](docs/architecture.md)、[安全边界](SECURITY.md)、[第三方来源](THIRD_PARTY.md) 和 [更新日志](CHANGELOG.md)。
 
 开发中使用 AI 辅助算法实现、测试与文档编写，详见 [AI 使用说明](AI_USAGE.md)。索引和插值参考 astropy-healpix 及 Astrometry.net，原始通知保存在 [LICENSES](LICENSES)。
@@ -13,7 +13,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.3.1** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.3.1
+moon add chenliyi-cly/moonhealpix@0.4.0
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -99,7 +99,7 @@ fn main {
 
 `bin_values` 返回计数、权重、加权和、均值和总体方差五张图。空桶的计数与权重为有效零；没有有效观测时，和、均值及方差为缺失。缺失观测和零权重不参与统计，非法输入或计算溢出会报错。
 
-`LonLatBox::degrees(west, width, south, north)` 第二个参数是经度宽度。经度西端包含、东端不包含，纬度两端包含。`query_box` 返回 RING 中心集合，示例先转 NESTED 再掩膜。不要将像素均值的普通平均误认为源级加权均值；汇总观测应保留权重和加权和。
+`LonLatBox::degrees(west, width, south, north)` 第二个参数是经度宽度。经度西端包含、东端不包含，纬度两端包含。东端先在输入单位中计算 `west + width`，再归一化，便于相邻分区共享同一端点。如果西端大到加法会吞掉整个宽度或把部分圈舍入为整圈，则先取余再加宽度。处理超大经度时，建议调用前先归一化以减少精度损失。`query_box` 返回 RING 中心集合，示例先转 NESTED 再掩膜。不要将像素均值的普通平均误认为源级加权均值；汇总观测应保留权重和加权和。
 
 ## 工作流三：球面模拟场、重采样与层级压缩
 
@@ -195,11 +195,30 @@ fn main {
 - `to_fits` 默认输出 RANGE，空间可传 `nuniq=true`。`from_fits` 接收空主 HDU 和一个单列二进制表组成的专用文件，上限 4 MiB。列值须为未缩放的整数；可显式写出等于 1 的 `TSCAL1` 和等于 0 的 `TZERO1`，包括 `1.0`、`0.0` 和等价的 `E` / `D` 指数写法。不支持非恒等变换或 `TNULL1`。`MocLimits` 的区间工作量、物化单元数、文本 UTF-16 长度默认上限为 100000、100000、4194304。超限抛出 `ResourceLimit`。
 - `Grid`、稠密地图及兼容接口 `Moc` 沿用 0–13 阶。通过 `Moc::to_moc2()` 可无损提升。高阶和时间数据直接用 `Moc2`，无需分配全天数组。
 
+### 交给 mocpy 读取单轴时间覆盖
+
+跨系统交换优先使用 FITS。`mocpy 0.21.0` 的 `TimeMOC.from_string` 接收无标签的单轴内容：直接传 `t61/100` 会报错，直接传带 `t` 外层的 JSON 甚至会读成空集。下面只对已确定是 **TMOC** 的输出去标签，并核对阶数和成员。**不要对 STMOC 去标签**，否则会破坏时间与天区的对应关系。
+
+```python
+import json
+from mocpy import TimeMOC
+
+ascii_text = "t61/100"
+json_text = '{"t":{"61":[100]}}'
+a = TimeMOC.from_string(ascii_text[1:])
+b = TimeMOC.from_string(json.dumps(json.loads(json_text)["t"]), format="json")
+assert a == b and a.to_string() == "61/100"
+```
+
+### 从 0.3.1 的直接字段读取方式迁移
+
+当前源码不再暴露可写的内部数组。读取目录用 `source(i)` 或 `pixel_sources`，地图用 `get(i)` / `values()`，查询结果、区间和多边形分别用 `hits()`、`ranges()`、`vertices()`。修改返回的数组不会改动原对象；更新坐标后请重新调用 `Catalog::new` 构建索引。依赖 `.sources`、`.data` 等内部字段的代码需要改用上述接口。
+
 ## 验证、资源与支持边界
 
-0.3.1 在 JS、Wasm、Wasm-GC 各通过 819 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
+0.4.0 在 JS、Wasm、Wasm-GC 各通过 830 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
 
-[持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc2+ca74ebe6d`、`moon 0.1.20261207`、`moonrun 0.1.20261207`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
+[持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 
 本库使用浮点几何，不提供精确实数求交、坐标参考系转换、通用 FITS 图像编辑、球谐变换或完整 healpy 接口。
 
@@ -207,14 +226,12 @@ fn main {
 
 `Catalog::bin_values` 的方差是按非负权重定义的**总体方差**，不是样本无偏估计。
 同一像素的有效 `(值, 权重)` 多重集合不变时，重排观测不改变计数、权重、加权和、均值或方差。
-实现先按值和权重规范排序，采用 Neumaier 补偿求和、平移中心及带残差修正的双遍方差；
-`ScalarMap::summary` 使用相同内核，避免大基数、小波动下在线更新丢失精度。
+当前源码把输入的二进制有效位按指数对齐，在整数域累计权重、加权和及加权平方和，最后分别舍入到 `Double`。这样即使极小权重的离群值与主体相距很远，或正负项几乎抵消，也能保留输入中已有的细节。`ScalarMap::summary` 使用相同内核。
 例如 `[1e16, 1e16+2, 1e16+4]` 的等权总体方差为 `8/3`，不是 `4`。
-重采样固定按 NESTED 子像素顺序归约，并补偿大正负数抵消后的残差，不受 RING/NESTED 存储顺序影响。
+降采样逐个处理父像素，在整数域对齐并累加有效子像素；`Mean` 按有效计数相除后才舍入。多种数量级相互抵消时仍保留残差，不受 RING/NESTED 存储顺序影响。
 
-排序在私有副本中完成，不改变调用者输入、目录源标识或地图像素布局。
-若有效值有 N 个，地图汇总需 `O(N log N)` 排序和 `O(N)` 临时空间；分箱对每桶分别排序。
-本库仍使用 binary64，不是任意精度统计：非有限中间量、总权重/加权和溢出，或最大权重归一化令正权重下溢为零，报 `InvalidData`；
+每桶对有效样本扫描两次，不再排序；汇总 N 个有效值使用 `O(N)` 临时样本空间。内部使用工具链自带的 `moonbitlang/core/bigint`，整数运算开销随输入的指数跨度增加。
+输入和输出仍是 binary64。非有限输入、单项加权乘积或结果溢出，或最小正权重与最大权重之比下溢为零，报 `InvalidData`；
 不会把该正权重悄悄忽略。可表示范围内的正常舍入仍存在，极小方差可能下溢为零。
 缺失值及零权重语义未改变，零权重也不能绕过原始输入有限性检查。
 

@@ -10,6 +10,9 @@ pub fn Grid::pixel_position(
   if !finite(dx) || !finite(dy) || dx < 0.0 || dx > 1.0 || dy < 0.0 || dy > 1.0 {
     raise InvalidAngle
   }
+  if dx == 0.5 && dy == 0.5 {
+    return self.nested_center(pixel)
+  }
   let c = self.pixel_face(pixel)
   face_lonlat(self, c.face, c.x.to_double() + dx, c.y.to_double() + dy)
 }

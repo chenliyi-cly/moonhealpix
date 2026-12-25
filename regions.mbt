@@ -3,9 +3,24 @@
 /// Latitude interval is closed. width=0 is empty, width=2*pi is full longitude.
 pub struct LonLatBox {
   west : Double
+  priv east : Double
   width : Double
   south : Double
   north : Double
+}
+
+///|
+// Form the same endpoint as a caller passing west + width to the point
+// constructor. Taking even a signed remainder first changes its rounding
+// for longitudes outside the first turn. If the raw sum loses the width
+// entirely or rounds a partial turn into a full turn, reduce before adding.
+fn wrapped_east(west : Double, width : Double, period : Double) -> Double {
+  let end = west + width
+  if end == west || end - west >= period {
+    wrap_angle(west % period + width, period)
+  } else {
+    wrap_angle(end, period)
+  }
 }
 
 ///|
@@ -26,7 +41,8 @@ pub fn LonLatBox::new(
     south > north {
     raise InvalidAngle
   }
-  { west: wrap_longitude(west), width, south, north, }
+  let east = wrapped_east(west, width, 2.0 * @math.PI)
+  { west: wrap_longitude(west), east, width, south, north, }
 }
 
 ///|
@@ -39,18 +55,34 @@ pub fn LonLatBox::degrees(
   if !finite(width) || width < 0.0 || width > 360.0 {
     raise InvalidAngle
   }
-  let r = @math.PI / 180.0
-  LonLatBox::new(west % 360.0 * r, width * r, south * r, north * r)
+  // Compute both endpoints in the input unit before conversion. Comparing
+  // a rounded difference with a separately rounded width loses shared edges.
+  let start = wrap_angle(west, 360.0)
+  let box = LonLatBox::new(
+    deg_to_rad(start),
+    deg_to_rad(width),
+    deg_to_rad(south),
+    deg_to_rad(north),
+  )
+  { ..box, east: deg_to_rad(wrapped_east(west, width, 360.0)), }
 }
 
 ///|
 pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
-  point.lat >= self.south &&
-  point.lat <= self.north &&
-  (
-    self.width == 2.0 * @math.PI ||
-    wrap_longitude(point.lon - self.west) < self.width
-  )
+  if point.lat < self.south || point.lat > self.north || self.width == 0.0 {
+    return false
+  }
+  if self.width == 2.0 * @math.PI {
+    return true
+  }
+  if self.east > self.west {
+    point.lon >= self.west && point.lon < self.east
+  } else if self.east < self.west {
+    point.lon >= self.west || point.lon < self.east
+  } else {
+    // Rounding can collapse a very narrow interval or its complement.
+    self.width > @math.PI || point.lon == self.west
+  }
 }
 
 ///|

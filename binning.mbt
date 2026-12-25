@@ -37,7 +37,7 @@ pub fn BinnedStats::variances(self : BinnedStats) -> ScalarMap {
 /// Nonnegative finite weights; zero weight and missing values are ignored.
 /// Count and weight maps are defined everywhere (zero in empty bins).
 /// Sum, mean and population variance are missing where no observation remains.
-/// Reductions use canonical (value, weight) order and centered two-pass moments.
+/// Moments are accumulated in exact binary units and rounded once per result.
 /// Reordering the same observation multiset does not change numeric outputs.
 /// All numeric intermediates must be finite; overflow raises InvalidData.
 /// A positive weight that underflows when scaled by the largest weight also
