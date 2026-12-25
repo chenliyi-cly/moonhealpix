@@ -215,3 +215,114 @@ test "audit hierarchical reductions preserve a residual across three scales" {
     }
   }
 }
+
+///|
+test "audit compact STMOC preserves trailing resolution across both axis changes" {
+  let l = MocLimits::default()
+  for
+    (compact, spaced) in [
+      ("t60/1 61/s29/2", "t60/1 61/ s29/2"),
+      ("t61/1s28/0 29/t61/4s29/7", "t61/1 s28/0 29/ t61/4 s29/7"),
+      ("t59/0-1\r\n61/s28/0 29/t61/8s29/7", "t59/0-1 61/ s28/0 29/ t61/8 s29/7"),
+    ] {
+    let m = Moc2::from_ascii(compact, l)
+    assert_true(m.equals(Moc2::from_ascii(spaced, l)))
+    assert_eq(m.time_order(), Some(61))
+    assert_eq(m.space_order(), Some(29))
+    assert_true(Moc2::from_fits(m.to_fits(l), l).equals(m))
+  }
+  let m = Moc2::from_ascii("t60/1 61/s29/2", l)
+  assert_true(m.contains(Some(2L), Some(3L)))
+  assert_false(m.contains(Some(2L), Some(4L)))
+  for text in ["t61/s29/", "t60/1 61/t61/3", "t60/1 61/s29/", "s28/0 29/t61/0"] {
+    assert_true(
+      try {
+        Moc2::from_ascii(text, l) |> ignore
+        false
+      } catch {
+        _ => true
+      },
+    )
+  }
+}
+
+///|
+test "audit closed discs include near-pole interior centers on both hemispheres" {
+  let g = Grid::new(64)
+  let r = 0.9350850413935892
+  for sign in [1.0, -1.0] {
+    let q = LonLat::new(0.0, sign * 1.5707963267948912)
+    let selected = g.query_disc(q, r, g.npix(), g.npix() * 2)
+    if sign > 0.0 {
+      assert_true(q.separation(g.ring_center(9861)) <= r)
+      assert_true(selected.contains(9861))
+    }
+    for i = 0; i < g.npix(); i = i + 1 {
+      assert_eq(selected.contains(i), q.separation(g.ring_center(i)) <= r)
+    }
+  }
+}
+
+///|
+test "audit polar means survive cancellation and arbitrary stencil order" {
+  for n in [1, 4] {
+    let g = Grid::new(n)
+    let data : Array[Double?] = Array::make(g.npix(), None)
+    for i, value in [1.0e16, 1.0, -1.0e16, 1.0] {
+      data[i] = Some(value)
+      data[g.npix() - 1 - i] = Some(value)
+    }
+    let m = ScalarMap::new(g, Ring, data, g.npix())
+    for layer in [m, m.reorder(Nested)] {
+      for lat in [90.0, -90.0] {
+        for lon in [0.0, 27.0, 90.0, 135.0, 270.0, 359.99] {
+          assert_eq(
+            layer.interpolate_bilinear(LonLat::degrees(lon, lat)),
+            Some(0.5),
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+test "audit bilinear sampling preserves extreme finite constant fields" {
+  let g = Grid::new(2)
+  for
+    v in [
+      1L.reinterpret_as_double(),
+      1.7976931348623157e308,
+      -1.7976931348623157e308,
+    ] {
+    let m = ScalarMap::filled(g, Ring, Some(v), g.npix())
+    for lat in [90.0, -89.5, -52.0, 26.74, 0.0] {
+      assert_eq(m.interpolate_bilinear(LonLat::degrees(14.2, lat)), Some(v))
+    }
+  }
+}
+
+///|
+test "audit multi-turn box membership uses the requested width not a rounded increment" {
+  let g = Grid::new(16)
+  for x in [288230376151711744.0, -288230376151711744.0] {
+    for
+      (b, canonical) in [
+        (
+          LonLatBox::degrees(x, 96.0, -90.0, 90.0),
+          LonLatBox::degrees(x % 360.0, 96.0, -90.0, 90.0),
+        ),
+        (
+          LonLatBox::new(x / 64.0, 1.375, -1.4, 1.4),
+          LonLatBox::new(x / 64.0 % (2.0 * @math.PI), 1.375, -1.4, 1.4),
+        ),
+      ] {
+      let q = g.query_box(b, g.npix(), 2 * g.npix())
+      for i = 0; i < g.npix(); i = i + 1 {
+        let p = g.ring_center(i)
+        assert_eq(q.contains(i), b.contains(p))
+        assert_eq(b.contains(p), canonical.contains(p))
+      }
+    }
+  }
+}

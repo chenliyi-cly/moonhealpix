@@ -1,6 +1,6 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.0** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.1** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
 - 已验证工具链：`moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
@@ -13,7 +13,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.0** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.4.0
+moon add chenliyi-cly/moonhealpix@0.4.1
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -83,7 +83,7 @@ fn main {
 
 `Grid::bilinear_interpolation_weights(point, ordering)` 返回四个像素编号及四个权重。前两个槽位位于锚定纬圈，后两个位于相邻纬圈，槽位不是上述方位顺序。极区向最北或最南四个像素的平均值过渡；极点处四个权重均为 `1/4`。计算权重无需构造稠密地图，可用于 `nside=8192`。
 
-`ScalarMap::interpolate_bilinear(point)` 应用这组权重；**四个槽位中任何一个是 `None`，即使其权重恰为零，也返回 `None`**，不会重归一化有效邻居。浮点边界附近，不同实现可能选择不同的零权重角点，因此缺失值结果也可能受角点选择影响。`sample(point)` 仍是读取所在像素，不进行插值。
+`ScalarMap::interpolate_bilinear(point)` 应用这组权重；**四个槽位中任何一个是 `None`，即使其权重恰为零，也返回 `None`**，不会只用剩余邻居补值。四点齐全时，精确累加二进制权重及其与像素值的乘积，再按实际权重和求均值。浮点边界附近，不同实现可能选择不同的零权重角点，因此缺失值结果也可能受角点选择影响。`sample(point)` 仍是读取所在像素，不进行插值。
 
 ## 工作流一：目录锥形检索与计数地图
 
@@ -99,7 +99,7 @@ fn main {
 
 `bin_values` 返回计数、权重、加权和、均值和总体方差五张图。空桶的计数与权重为有效零；没有有效观测时，和、均值及方差为缺失。缺失观测和零权重不参与统计，非法输入或计算溢出会报错。
 
-`LonLatBox::degrees(west, width, south, north)` 第二个参数是经度宽度。经度西端包含、东端不包含，纬度两端包含。东端先在输入单位中计算 `west + width`，再归一化，便于相邻分区共享同一端点。如果西端大到加法会吞掉整个宽度或把部分圈舍入为整圈，则先取余再加宽度。处理超大经度时，建议调用前先归一化以减少精度损失。`query_box` 返回 RING 中心集合，示例先转 NESTED 再掩膜。不要将像素均值的普通平均误认为源级加权均值；汇总观测应保留权重和加权和。
+`LonLatBox::degrees(west, width, south, north)` 第二个参数是经度宽度。经度西端包含、东端不包含，纬度两端包含。东端先在输入单位中计算 `west + width`，再归一化，便于相邻分区共享同一端点。若加法使宽度失真超过一圈的浮点舍入容差，则先归一化西端再加宽度。候选筛选与逐点判断使用同一对端点。处理超大经度时，建议调用前先归一化以减少精度损失。`query_box` 返回 RING 中心集合，示例先转 NESTED 再掩膜。不要将像素均值的普通平均误认为源级加权均值；汇总观测应保留权重和加权和。
 
 ## 工作流三：球面模拟场、重采样与层级压缩
 
@@ -216,7 +216,7 @@ assert a == b and a.to_string() == "61/100"
 
 ## 验证、资源与支持边界
 
-0.4.0 在 JS、Wasm、Wasm-GC 各通过 830 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
+0.4.1 在 JS、Wasm、Wasm-GC 各通过 835 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 13 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
 
 [持续集成工作流](.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 

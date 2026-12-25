@@ -1,6 +1,6 @@
 # 安全与使用边界
 
-本说明针对 MoonHEALPix 0.4.0 源码，列出输入、资源和科学结果解释的边界，不构成安全审计、完整标准认证或维护期限承诺。接口见 [公开声明](pkg.generated.mbti)，运行方法见 [README](README.md)。
+本说明针对 MoonHEALPix 0.4.1 源码，列出输入、资源和科学结果解释的边界，不构成安全审计、完整标准认证或维护期限承诺。接口见 [公开声明](pkg.generated.mbti)，运行方法见 [README](README.md)。
 
 ## 输入与错误
 

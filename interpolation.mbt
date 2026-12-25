@@ -195,12 +195,32 @@ pub fn ScalarMap::interpolate_bilinear(
       return None
     }
   }
-  let mut value = 0.0
+  // The order of the four slots changes with longitude even at a pole.
+  // Accumulate the exact binary products, sharing the map statistics
+  // primitives. Divide by the actual sum of the four rounded weights so
+  // constant fields remain constant even at the limits of binary64.
+  let mut vx = 971
+  let mut wx = 971
   for i = 0; i < 4; i = i + 1 {
-    value = value + self.data[pixels[i]].unwrap() * weights[i]
+    if weights[i] > 0.0 {
+      let x = self.data[pixels[i]].unwrap()
+      if x != 0.0 {
+        vx = vx.min(unit_exponent(x))
+      }
+      wx = wx.min(unit_exponent(weights[i]))
+    }
   }
-  if !finite(value) {
+  let mut total = 0N
+  let mut sum = 0N
+  for i = 0; i < 4; i = i + 1 {
+    if weights[i] > 0.0 {
+      let wi = aligned_integer(weights[i], wx)
+      total = total + wi
+      sum = sum + wi * aligned_integer(self.data[pixels[i]].unwrap(), vx)
+    }
+  }
+  if total.is_zero() {
     raise InvalidData
   }
-  Some(value)
+  Some(rounded_ratio(sum, total, vx))
 }

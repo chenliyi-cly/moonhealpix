@@ -12,12 +12,15 @@ pub struct LonLatBox {
 ///|
 // Form the same endpoint as a caller passing west + width to the point
 // constructor. Taking even a signed remainder first changes its rounding
-// for longitudes outside the first turn. If the raw sum loses the width
-// entirely or rounds a partial turn into a full turn, reduce before adding.
+// for ordinary multi-turn inputs. If addition distorts the requested
+// width beyond a few ulps of one turn, reduce before adding instead.
 fn wrapped_east(west : Double, width : Double, period : Double) -> Double {
   let end = west + width
-  if end == west || end - west >= period {
-    wrap_angle(west % period + width, period)
+  let increment = end - west
+  if increment == 0.0 ||
+    increment >= period ||
+    (increment - width).abs() > 4.0 * 2.220446049250313e-16 * period {
+    wrap_angle(wrap_angle(west, period) + width, period)
   } else {
     wrap_angle(end, period)
   }
@@ -102,6 +105,14 @@ pub fn Grid::query_box(
   if region.width == 0.0 {
     return PixelSet::new(self, Ring, [])
   }
+  // Derive candidate spans from the same endpoints used by contains,
+  // including a collapsed narrow interval or near-full turn.
+  let east = if region.east < region.west ||
+    (region.east == region.west && region.width > @math.PI) {
+    region.east + 2.0 * @math.PI
+  } else {
+    region.east
+  }
   for number = 1; number <= self.ring_count(); number = number + 1 {
     if work >= max_work {
       raise ResourceLimit
@@ -122,10 +133,7 @@ pub fn Grid::query_box(
     let step = ring.longitude_step()
     let mut low = @math.floor((region.west - ring.first_longitude) / step).to_int() -
       1
-    let mut high = @math.ceil(
-        (region.west + region.width - ring.first_longitude) / step,
-      ).to_int() +
-      1
+    let mut high = @math.ceil((east - ring.first_longitude) / step).to_int() + 1
     if high - low + 1 >= ring.count {
       low = 0
       high = ring.count - 1

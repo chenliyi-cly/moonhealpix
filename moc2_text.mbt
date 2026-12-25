@@ -61,7 +61,11 @@ fn MocReader::ascii_axis(
       axis_unit(time, order) |> ignore
       r.pos += 1
       let gap = r.space(false)
-      if r.peek() == -1 || (gap && (r.peek() == 115 || r.peek() == 116)) {
+      // A trailing order after actual cells is part of the axis. The
+      // following axis tag is self-delimiting (IVOA MOC 2.0, 4.3.2).
+      // Keep requiring separation for the empty paired metadata extension.
+      if r.peek() == -1 ||
+        ((gap || !spans.is_empty()) && (r.peek() == 115 || r.peek() == 116)) {
         break
       }
       r.wide(false)

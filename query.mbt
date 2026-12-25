@@ -48,13 +48,15 @@ pub fn Grid::query_disc(
     }
     let a = @math.sin(ring.latitude) * sin_c
     let b = @math.cos(ring.latitude) * cos_c
-    let half = if b.abs() < 1.0e-15 {
+    // The dot products and cos(radius) have absolute rounding error.
+    // Bound it BEFORE dividing by cos(lat1)*cos(lat2): near a pole even
+    // one ulp can span many longitudes. This only widens the candidate
+    // window; the closed-disc decision below still uses the exact radius.
+    let slack = 32.0 * 2.220446049250313e-16
+    let half = if b <= slack {
       @math.PI
     } else {
-      let threshold = (cos_radius - a) / b
-      // Cancellation near a pole can put a valid center above one.
-      // Clamp conservatively; the exact separation test rejects false hits.
-      @math.acos(clamp(threshold, -1.0, 1.0))
+      @math.acos(clamp((cos_radius - a - slack) / b, -1.0, 1.0))
     }
     let step = ring.longitude_step()
     let mut low = @math.floor((center.lon - half - ring.first_longitude) / step).to_int() -
