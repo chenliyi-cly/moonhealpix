@@ -10,32 +10,20 @@ fn modulo(a : Int32, b : Int32) -> Int32 {
 
 ///|
 pub fn Grid::lonlat_to_ring(self : Grid, point : LonLat) -> Int32 {
-  let z = @math.sin(point.lat)
-  let za = z.abs()
-  let tt = point.lon * (2.0 / @math.PI)
+  self.face_to_ring(self.point_face(point))
+}
+
+///|
+// Called with a validated ring number or an integer face projection.
+fn Grid::ring_layout(self : Grid, number : Int32) -> (Int32, Int32) {
   let n = self.nside
-  let cap = 2 * n * (n - 1)
-  if za <= 2.0 / 3.0 {
-    let a = n.to_double() * (0.5 + tt)
-    let b = n.to_double() * z * 0.75
-    let jp = @math.floor(a - b).to_int()
-    let jm = @math.floor(a + b).to_int()
-    let ring = n + 1 + jp - jm
-    let shift = 1 - (ring & 1)
-    let pos = (jp + jm - n + shift + 1) / 2
-    cap + (ring - 1) * 4 * n + modulo(pos, 4 * n)
+  if number < n {
+    (2 * number * (number - 1), 4 * number)
+  } else if number <= 3 * n {
+    (2 * n * (n - 1) + (number - n) * 4 * n, 4 * n)
   } else {
-    let tp = tt - @math.floor(tt)
-    let tmp = n.to_double() * (3.0 * (1.0 - za)).sqrt()
-    let jp = @math.floor(tp * tmp).to_int()
-    let jm = @math.floor((1.0 - tp) * tmp).to_int()
-    let ring = jp + jm + 1
-    let pos = @math.floor(tt * ring.to_double()).to_int().min(4 * ring - 1)
-    if z > 0.0 {
-      2 * ring * (ring - 1) + pos
-    } else {
-      self.npix - 2 * ring * (ring + 1) + pos
-    }
+    let r = 4 * n - number
+    (self.npix - 2 * r * (r + 1), 4 * r)
   }
 }
 
@@ -70,36 +58,22 @@ pub fn Grid::ring_info(
   if number < 1 || number >= 4 * n {
     raise InvalidRange
   }
-  let (start, count, z, first) = if number < n {
-    let r = number.to_double()
-    (
-      2 * number * (number - 1),
-      4 * number,
-      1.0 - r * r / (3.0 * n.to_double() * n.to_double()),
-      @math.PI / (4.0 * r),
-    )
-  } else if number <= 3 * n {
-    let start = 2 * n * (n - 1) + (number - n) * 4 * n
-    let first = if ((number + n) & 1) == 0 {
-      @math.PI / (4.0 * n.to_double())
-    } else {
-      0.0
-    }
-    (
-      start,
-      4 * n,
-      (2 * n - number).to_double() * 2.0 / (3.0 * n.to_double()),
-      first,
-    )
+  let (start, count) = self.ring_layout(number)
+  let first = if number >= n && number <= 3 * n && ((number + n) & 1) != 0 {
+    0.0
   } else {
-    let r = 4 * n - number
-    let rd = r.to_double()
-    (
-      self.npix - 2 * r * (r + 1),
-      4 * r,
-      -1.0 + rd * rd / (3.0 * n.to_double() * n.to_double()),
-      @math.PI / (4.0 * rd),
-    )
+    @math.PI / count.to_double()
+  }
+  let z = if number < n || number > 3 * n {
+    let r = (count / 4).to_double()
+    let v = 1.0 - r * r / (3.0 * n.to_double() * n.to_double())
+    if number < n {
+      v
+    } else {
+      -v
+    }
+  } else {
+    (2 * n - number).to_double() * 2.0 / (3.0 * n.to_double())
   }
   {
     number,

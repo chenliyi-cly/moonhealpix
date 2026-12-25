@@ -16,13 +16,17 @@ pub fn Grid::nested_to_ring(
   self : Grid,
   pixel : Int32,
 ) -> Int32 raise HealpixError {
-  // Face centers are on integral rings. Longitude is measured in half
-  // steps; the parity already encodes the ring's half-pixel displacement.
-  let c = self.pixel_face(pixel)
+  self.face_to_ring(self.pixel_face(pixel))
+}
+
+///|
+fn Grid::face_to_ring(self : Grid, c : FaceXY) -> Int32 {
+  // Integer half-steps avoid rounding the longitude a second time on
+  // polar edges, where floor(longitude * ring) may select the next cell.
   let number = face_row(c.face) * self.nside - c.x - c.y - 1
-  let r = self.ring_info(number)
-  let phase = face_phase(c.face) * (r.count / 4) + c.x - c.y
-  r.start + modulo(phase, 2 * r.count) / 2
+  let (start, count) = self.ring_layout(number)
+  let phase = face_phase(c.face) * (count / 4) + c.x - c.y
+  start + modulo(phase, 2 * count) / 2
 }
 
 ///|

@@ -157,8 +157,12 @@ pub fn Summary::maximum(self : Summary) -> Double {
 /// Arithmetic overflow is a typed error instead of silently returning infinity.
 pub fn ScalarMap::summary(self : ScalarMap) -> Summary? raise HealpixError {
   let observations : Array[(Double, Double)] = []
+  let mut minimum = @double.infinity
+  let mut maximum = @double.neg_infinity
   for value in self.data {
     if value is Some(v) {
+      minimum = minimum.min(v)
+      maximum = maximum.max(v)
       observations.push((v, 1.0))
     }
   }
@@ -172,7 +176,7 @@ pub fn ScalarMap::summary(self : ScalarMap) -> Summary? raise HealpixError {
     sum: stats.sum,
     mean: stats.mean,
     variance: stats.variance,
-    minimum: observations[0].0,
-    maximum: observations[observations.length() - 1].0,
+    minimum,
+    maximum,
   })
 }
