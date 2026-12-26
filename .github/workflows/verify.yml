@@ -12,10 +12,15 @@ jobs:
       matrix:
         target: [wasm-gc, wasm, js, native]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      - name: Verify pinned actions and JS test runtime
+        run: |
+          # The pinned actions run with Node 24; the test programs still use Node 22.
+          test "$(grep -Ec 'uses: actions/(checkout|setup-node)@[a-f0-9]{40}( |$)' .github/workflows/verify.yml)" = 2
+          node -e 'require("node:assert/strict").equal(process.versions.node.split(".")[0], "22")'
       - name: Install exact locked MoonBit toolchain
         run: |
           curl --fail --silent --show-error --location https://cli.moonbitlang.com/install/unix.sh --output /tmp/install-moon.sh
