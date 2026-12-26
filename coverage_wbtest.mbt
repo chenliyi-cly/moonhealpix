@@ -34,3 +34,40 @@ test "compact cover exactly expands, preserves face boundaries and enforces budg
     },
   )
 }
+
+///|
+test "negative pixel budgets fail before reorder shortcuts, zero permits no expansion" {
+  let g = Grid::new(4)
+  for order in [Ring, Nested] {
+    let empty = PixelSet::new(g, order, [])
+    let one = PixelSet::new(g, order, [PixelRange::new(g, 1, 2)])
+    for target in [Ring, Nested] {
+      for set in [empty, one] {
+        assert_true(
+          try {
+            set.reorder(target, -1) |> ignore
+            false
+          } catch {
+            ResourceLimit => true
+            _ => false
+          },
+        )
+      }
+      assert_eq(empty.reorder(target, 0).count(), 0)
+      if order == target {
+        assert_eq(one.reorder(target, 0).pixels(1), [1])
+      } else {
+        assert_true(
+          try {
+            one.reorder(target, 0) |> ignore
+            false
+          } catch {
+            ResourceLimit => true
+            _ => false
+          },
+        )
+        assert_eq(one.reorder(target, 1).count(), 1)
+      }
+    }
+  }
+}

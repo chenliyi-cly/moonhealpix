@@ -65,12 +65,9 @@ fn interpolation_latitude_delta(
 ) -> Double {
   match point.lat_deg {
     None => point.lat - ring.latitude
-    Some(lat) => {
-      let degrees = grid
-        .exact_ring_degrees(ring.number)
-        .unwrap_or(ring.latitude * 180.0 / @math.PI)
-      lat - degrees
-    }
+    Some(lat) =>
+      lat -
+      published_latitude(ring.latitude, grid.exact_ring_degrees(ring.number))
   }
 }
 

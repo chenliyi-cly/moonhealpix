@@ -365,11 +365,11 @@ pub fn Summary::sum(Self) -> Double
 pub fn Summary::to_repr(Self) -> @debug.Repr
 pub fn Summary::variance(Self) -> Double
 
-#derive(Eq, @debug.Debug)
 pub struct Vector {
   x : Double
   y : Double
   z : Double
+  // private fields
 }
 pub fn Vector::components(Self) -> (Double, Double, Double)
 pub fn Vector::dot(Self, Self) -> Double
@@ -379,6 +379,8 @@ pub fn Vector::new(Double, Double, Double) -> Self raise HealpixError
 pub fn Vector::not_equal(Self, Self) -> Bool
 pub fn Vector::separation(Self, Self) -> Double
 pub fn Vector::to_repr(Self) -> @debug.Repr
+pub impl Eq for Vector
+pub impl @debug.Debug for Vector
 
 // Type aliases
 

@@ -314,7 +314,7 @@ test "FITS integer header values and scalar column repeat counts" {
     let buf = moc2_card(m.to_fits(l, nuniq=uniq), 8, "TFORM1", value)
     assert_true(Moc2::from_fits(buf, l).equals(m))
   }
-  for value in ["'0K'", "'02K'", "'01'", "'K1'", "'1D'", "'01K1'", "''"] {
+  for value in ["'0K'", "'02K'", "'01'", "'1D'", "'1 K'", "''"] {
     moc2_reject(() => Moc2::from_fits(moc2_card(data, 8, "TFORM1", value), l))
   }
 }
@@ -512,5 +512,619 @@ test "STMOC orders time before space, including a footprint that recurs after a 
       assert_eq(n.contains(Some(1L), Some(t.to_int64())), t == 1 || t == 5)
       assert_eq(n.contains(Some(2L), Some(t.to_int64())), t == 3)
     }
+  }
+}
+
+///|
+test "FITS explicit celestial frames must agree with the spatial axis" {
+  let l = MocLimits::default()
+  for
+    (text, uniq, slot) in [
+      ("12/1", true, 15),
+      ("29/1", false, 15),
+      ("t61/2 s29/1", false, 17),
+    ] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l, nuniq=uniq)
+    for key in ["RADESYS", "RADECSYS", "RADE1"] {
+      let ok = moc2_card(raw, slot, key, "'ICRS    ' / sky")
+      assert_true(Moc2::from_fits(ok, l).equals(m))
+      for v in ["'FK4'", "'FK5'", "'GAPPT'", "ICRS", "' ICRS'", "''"] {
+        moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot, key, v), l))
+      }
+      moc2_reject(() => {
+        Moc2::from_fits(moc2_card(ok, slot + 1, key, "'ICRS'"), l)
+      })
+    }
+  }
+}
+
+///|
+test "FITS time coordinates cannot silently switch reference positions" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/212000000000000001", 15), ("t61/2 s29/1", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l)
+    for key in ["TREFPOS", "TRPOS1"] {
+      let ok = moc2_card(raw, slot, key, "'BARYCENTER' / origin")
+      assert_true(Moc2::from_fits(ok, l).equals(m))
+      for
+        v in [
+          "'TOPOCENTER'", "'GEOCENTER'", "'HELIOCENTER'", "'UNKNOWN'", "BARYCENTER",
+        ] {
+        moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot, key, v), l))
+      }
+      moc2_reject(() => {
+        Moc2::from_fits(moc2_card(ok, slot + 1, key, "'BARYCENTER'"), l)
+      })
+    }
+  }
+}
+
+///|
+test "FITS reference cards are scoped to the MOC axes and HDU" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/2 s29/1", l)
+  let raw = m.to_fits(l)
+  let header = moc2_card(
+    moc2_card(raw, 17, "RADESYS", "'ICRS'"),
+    18,
+    "TREFPOS",
+    "'BARYCENTER'",
+  )
+  assert_true(Moc2::from_fits(header, l).equals(m))
+  moc2_reject(() => {
+    Moc2::from_fits(moc2_card(header, 19, "TRPOS1", "'TOPOCENTER'"), l)
+  })
+  moc2_reject(() => Moc2::from_fits(moc2_card(header, 19, "RADE1", "'FK5'"), l))
+  assert_true(
+    Moc2::from_fits(moc2_card(header, -4, "RADESYS", "'FK5'"), l).equals(m),
+  )
+  let space = Moc2::from_ascii("29/1", l)
+  assert_true(
+    Moc2::from_fits(
+      moc2_card(space.to_fits(l), 15, "TREFPOS", "'GEOCENTER'"),
+      l,
+    ).equals(space),
+  )
+}
+
+///|
+test "raw JSON preserves adjacent TCB ticks above binary64 precision" {
+  let l = MocLimits::default()
+  for text in ["t61/212000000000000001", "t61/212000000000000001 s29/1"] {
+    let m = Moc2::from_ascii(text, l)
+    let copy = Moc2::from_json(m.to_json(l), l)
+    assert_true(copy.equals(m))
+    let space = if m.paired() { Some(1L) } else { None }
+    assert_true(copy.contains(space, Some(212000000000000001L)))
+    assert_false(copy.contains(space, Some(212000000000000000L)))
+  }
+}
+
+///|
+fn moc2_time_frame(data : Bytes, slot : Int32) -> Bytes {
+  moc2_card(
+    moc2_card(data, slot, "JDREF", "0"),
+    slot + 1,
+    "TREFPOS",
+    "'BARYCENTER'",
+  )
+}
+
+///|
+test "MOC time range cannot relabel its TCB epoch or units" {
+  let l = MocLimits::default()
+  for
+    (text, slot) in [("t61/86400000000-172799999999", 15), ("t61/1 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l)
+    let clock = moc2_card(
+      moc2_card(raw, slot, "TCTYP1", "'TIME'"),
+      slot + 1,
+      "TUNIT1",
+      "'us'",
+    )
+    let ready = moc2_time_frame(clock, slot + 2)
+    assert_true(Moc2::from_fits(ready, l).equals(m))
+    for
+      (key, value) in [
+        ("JDREF", "2451545"),
+        ("JDREF", "1D-500"),
+        ("MJDREF", "0"),
+        ("DATEREF", "'2000-01-01'"),
+        ("TIMEOFFS", "-1"),
+        ("TIMEZERO", "1"),
+        ("TCUNI1", "'s'"),
+        ("TCRVL1", "1"),
+        ("TCRPX1", "2"),
+        ("TCDLT1", "0.5"),
+      ] {
+      moc2_reject(() => {
+        Moc2::from_fits(
+          moc2_card(
+            ready,
+            if key == "JDREF" || key == "DATEREF" {
+              slot + 2
+            } else {
+              slot + 4
+            },
+            key,
+            value,
+          ),
+          l,
+        )
+      })
+    }
+    for
+      (key, value) in [
+        ("TCTYP1", "'TDB'"),
+        ("TCTYP1", "'UTC'"),
+        ("TUNIT1", "'d'"),
+        ("JDREFI", "1"),
+        ("JDREFF", ".5"),
+        ("MJDREF", "-2400000.50000000001"),
+      ] {
+      moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot, key, value), l))
+    }
+  }
+}
+
+///|
+test "TCB can explicitly declare JD zero in equivalent exact forms" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/212000000000000001", l)
+  let raw = m.to_fits(l)
+  for
+    (key, value) in [
+      ("JDREF", "+0.0D1"),
+      ("MJDREF", "-2400000.5"),
+      ("MJDREF", "-2.40000050E6"),
+      ("TIMEOFFS", "-0.0"),
+      ("TCUNI1", "'us'"),
+      ("TCDLT1", "1.0"),
+    ] {
+    assert_true(Moc2::from_fits(moc2_card(raw, 15, key, value), l).equals(m))
+  }
+  for (whole, frac) in [("-2400001", "0.5"), ("-2400000", "-0.5")] {
+    let split = moc2_card(
+      moc2_card(raw, 15, "MJDREFI", whole),
+      16,
+      "MJDREFF",
+      frac,
+    )
+    assert_true(Moc2::from_fits(split, l).equals(m))
+    assert_true(
+      Moc2::from_fits(moc2_card(split, 17, "JDREF", "1"), l).equals(m),
+    )
+  }
+}
+
+///|
+test "FITS scalar TFORM suffixes preserve the declared storage type" {
+  let l = MocLimits::default()
+  for
+    (text, uniq, form) in [
+      ("t61/1 s29/3", false, "'1K:RAW'"),
+      ("t61/4", false, "'K1'"),
+      ("29/42", false, "'01K1'"),
+      ("12/555", true, "'J:unit''s/1' / integer"),
+    ] {
+    let m = Moc2::from_ascii(text, l)
+    let buf = moc2_card(m.to_fits(l, nuniq=uniq), 8, "TFORM1", form)
+    assert_true(Moc2::from_fits(buf, l).equals(m))
+  }
+  let raw = Moc2::from_ascii("t61/1 s29/3", l).to_fits(l)
+  for
+    form in [
+      "'2K:RAW'", "'0K:RAW'", "'1J:RAW'", "'1D:K'", "'1k:raw'", "'1K'junk", "'K:unterminated''",
+    ] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(raw, 8, "TFORM1", form), l))
+  }
+}
+
+///|
+test "primary column transforms cannot rescale MOC time ranges" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/1", 15), ("t61/1 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let axis = moc2_card(
+      moc2_card(m.to_fits(l), slot, "TCTYP1", "'TIME'"),
+      slot + 1,
+      "TCUNI1",
+      "'us'",
+    )
+    let raw = moc2_time_frame(axis, slot + 2)
+    for key in ["TC1_1", "TCD1_1", "TP1_1", "TPC1_1"] {
+      for v in ["2", "1.00000000000000001", "0.5"] {
+        moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot + 4, key, v), l))
+      }
+      assert_true(
+        Moc2::from_fits(moc2_card(raw, slot + 4, key, "1.0"), l).equals(m),
+      )
+    }
+    let pc = moc2_card(raw, slot + 4, "TPC1_1", "1")
+    for key in ["TCD1_1", "TC1_1", "TP1_1"] {
+      moc2_reject(() => Moc2::from_fits(moc2_card(pc, slot + 5, key, "1"), l))
+    }
+    for
+      (key, v) in [
+        ("TCROT1", "90"),
+        ("TCDE1", "3"),
+        ("TCRV1", "1"),
+        ("TCRP1", "1"),
+        ("TC1_2", "4"),
+        ("TCDE2", "1"),
+        ("TCUN1", "'s'"),
+        ("TCTY1", "'UTC'"),
+      ] {
+      moc2_reject(() => {
+        Moc2::from_fits(moc2_card(m.to_fits(l), slot, key, v), l)
+      })
+    }
+    // An alternate WCS is not the primary axis of the MOC stream.
+    assert_true(
+      Moc2::from_fits(moc2_card(raw, slot + 4, "TC1_1A", "2"), l).equals(m),
+    )
+  }
+}
+
+///|
+test "legacy TIME spelling inherits TCB without folding case of physical units" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1", l)
+  for key in ["TCTYP1", "TCTY1"] {
+    for v in ["'time'", "'TiMe'", "'TIME'"] {
+      let axis = moc2_card(m.to_fits(l), 15, key, v)
+      let raw = moc2_card(moc2_time_frame(axis, 16), 18, "TCUNI1", "'us'")
+      assert_true(Moc2::from_fits(raw, l).equals(m))
+      moc2_reject(() => Moc2::from_fits(moc2_card(raw, 18, "TCUNI1", "'US'"), l))
+    }
+  }
+}
+
+///|
+test "FITS time axes inherit explicit global units unless the column overrides them" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/1", 15), ("t61/1 s29/3", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l)
+    for
+      (k, v) in [("TCTYP1", "'TCB'"), ("TCTY1", "'time'"), ("TTYPE1", "'TIME'")] {
+      let typed = moc2_card(raw, if k == "TTYPE1" { 9 } else { slot }, k, v)
+      let j = if k == "TTYPE1" { slot } else { slot + 1 }
+      let axis = moc2_time_frame(typed, j)
+      let i = j + 2
+      for unit in ["'d'", "'s'", "'ms'"] {
+        let inconsistent = moc2_card(axis, i, "TIMEUNIT", unit)
+        moc2_reject(() => Moc2::from_fits(inconsistent, l))
+        for col in ["TCUNI1", "TUNIT1"] {
+          assert_true(
+            Moc2::from_fits(moc2_card(inconsistent, i + 1, col, "'us'"), l).equals(
+              m,
+            ),
+          )
+        }
+      }
+      assert_true(
+        Moc2::from_fits(moc2_card(axis, i, "TIMEUNIT", "'us'"), l).equals(m),
+      )
+    }
+    // Non-axis time metadata may describe the observation, not the
+    // encoded RANGE endpoints whose unit is fixed by MOC 2.0.
+    assert_true(
+      Moc2::from_fits(moc2_card(raw, slot, "TIMEUNIT", "'d'"), l).equals(m),
+    )
+  }
+}
+
+///|
+test "FITS a single epoch wins over either incomplete split" {
+  let l = MocLimits::default()
+  for (txt, i) in [("t61/1", 15), ("t61/2 s29/1", 17)] {
+    let m = Moc2::from_ascii(txt, l)
+    let raw = m.to_fits(l)
+    for (k, v) in [("MJDREF", "-2400000.5"), ("JDREF", "0")] {
+      for (suffix, part) in [("I", "-2400000"), ("F", "0.5")] {
+        let split = moc2_card(raw, i, k + suffix, part)
+        assert_true(Moc2::from_fits(moc2_card(split, i + 1, k, v), l).equals(m))
+        moc2_reject(() => Moc2::from_fits(moc2_card(split, i + 1, k, "1"), l))
+      }
+    }
+  }
+}
+
+///|
+test "FITS split epoch wins over single and MJD wins over JD and DATEREF" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1", l)
+  let raw = moc2_card(m.to_fits(l), 15, "DATEREF", "'2000-01-01'")
+  for (k, whole, part) in [("MJDREF", "-2400001", ".5"), ("JDREF", "0", "0")] {
+    let single = moc2_card(raw, 16, k, "1")
+    let split = moc2_card(
+      moc2_card(single, 17, k + "I", whole),
+      18,
+      k + "F",
+      part,
+    )
+    assert_true(Moc2::from_fits(split, l).equals(m))
+    let good = moc2_card(
+      raw,
+      16,
+      k,
+      if k == "JDREF" {
+        "0"
+      } else {
+        "-2400000.5"
+      },
+    )
+    let conflict = moc2_card(
+      moc2_card(good, 17, k + "I", "1"),
+      18,
+      k + "F",
+      "0",
+    )
+    moc2_reject(() => Moc2::from_fits(conflict, l))
+    moc2_reject(() => {
+      Moc2::from_fits(moc2_card(good, 17, k + "F", "INVALID"), l)
+    })
+  }
+  let jd = moc2_card(raw, 16, "JDREF", "0")
+  assert_true(Moc2::from_fits(jd, l).equals(m))
+  moc2_reject(() => Moc2::from_fits(moc2_card(jd, 17, "MJDREF", "1"), l))
+}
+
+///|
+test "FITS column reference position overrides the table default" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1 s29/3", l)
+  let raw = moc2_card(m.to_fits(l), 17, "TREFPOS", "'GEOCENTER'")
+  assert_true(
+    Moc2::from_fits(moc2_card(raw, 18, "TRPOS1", "'BARYCENTER'"), l).equals(m),
+  )
+  moc2_reject(() => {
+    Moc2::from_fits(moc2_card(raw, 18, "TRPOS1", "'TOPOCENTER'"), l)
+  })
+}
+
+///|
+test "FITS equinox alone implies a non-ICRS default even for column keywords" {
+  let l = MocLimits::default()
+  for
+    (s, uniq, i) in [
+      ("29/0", false, 15),
+      ("8/1", true, 15),
+      ("t61/2 s29/0", false, 17),
+    ] {
+    let m = Moc2::from_ascii(s, l)
+    let raw = m.to_fits(l, nuniq=uniq)
+    for k in ["EQUINOX", "EQUI1", "EPOCH"] {
+      for v in ["1950.0", "2000.0"] {
+        let eq = moc2_card(raw, i, k, v)
+        moc2_reject(() => Moc2::from_fits(eq, l))
+        for frame in ["RADESYS", "RADE1"] {
+          assert_true(
+            Moc2::from_fits(moc2_card(eq, i + 1, frame, "'ICRS'"), l).equals(m),
+          )
+        }
+      }
+    }
+    assert_true(
+      Moc2::from_fits(moc2_card(raw, -4, "EQUINOX", "1950.0"), l).equals(m),
+    )
+    assert_true(
+      Moc2::from_fits(moc2_card(raw, i, "EQUINOXA", "1950.0"), l).equals(m),
+    )
+  }
+  let t = Moc2::from_ascii("t61/1", l)
+  assert_true(
+    Moc2::from_fits(moc2_card(t.to_fits(l), 15, "EQUINOX", "1950.0"), l).equals(
+      t,
+    ),
+  )
+}
+
+///|
+test "declared FITS time axes cannot silently default to MJD zero, seconds or topocenter" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/1", 15), ("t61/1 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let data = m.to_fits(l)
+    assert_true(Moc2::from_fits(data, l).equals(m))
+    for
+      (k, v) in [("TCTYP1", "'TCB'"), ("TCTY1", "'time'"), ("TTYPE1", "'TIME'")] {
+      let a = moc2_card(data, if k == "TTYPE1" { 9 } else { slot }, k, v)
+      let i = if k == "TTYPE1" { slot } else { slot + 1 }
+      let us = moc2_card(a, i, "TUNIT1", "'us'")
+      let no_epoch = moc2_card(us, i + 1, "TREFPOS", "'BARYCENTER'")
+      moc2_reject(() => Moc2::from_fits(no_epoch, l))
+      moc2_reject(() => Moc2::from_fits(moc2_card(us, i + 1, "JDREF", "0"), l))
+      let no_unit = moc2_card(
+        moc2_card(a, i, "TRPOS1", "'BARYCENTER'"),
+        i + 1,
+        "MJDREF",
+        "-2400000.5",
+      )
+      moc2_reject(() => Moc2::from_fits(no_unit, l))
+      assert_true(
+        Moc2::from_fits(moc2_card(no_epoch, i + 2, "JDREF", "0"), l).equals(m),
+      )
+      assert_true(
+        Moc2::from_fits(moc2_card(no_unit, i + 2, "TIMEUNIT", "'us'"), l).equals(
+          m,
+        ),
+      )
+    }
+  }
+}
+
+///|
+test "mandatory FITS cards require fixed value columns and the correct HDU" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1", l)
+  let raw = m.to_fits(l)
+  for i in [0, 80, 160, 2960, 3040, 3120, 3200, 3280, 3360, 3440] {
+    let a = raw.to_array()
+    a[i + 10] = a[i + 29]
+    a[i + 29] = 32
+    moc2_reject(() => Moc2::from_fits(Bytes::from_array(a), l))
+    let b = raw.to_array()
+    b[i + 30] = b[i + 29]
+    b[i + 29] = 32
+    moc2_reject(() => Moc2::from_fits(Bytes::from_array(b), l))
+  }
+  for i in [2880, 3520] {
+    let a = raw.to_array()
+    for j = 79; j > 10; j = j - 1 {
+      a[i + j] = a[i + j - 1]
+    }
+    a[i + 10] = 32
+    moc2_reject(() => Moc2::from_fits(Bytes::from_array(a), l))
+  }
+  for
+    (slot, key, value) in [
+      (15, "SIMPLE", "T"),
+      (15, "EXTEND", "T"),
+      (-4, "XTENSION", "'BINTABLE'"),
+      (-4, "GROUPS", "T"),
+      (-4, "EXTEND", "T"),
+    ] {
+    moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot, key, value), l))
+  }
+  assert_true(
+    Moc2::from_fits(moc2_card(raw, -3, "AUTHOR", "'observer'"), l).equals(m),
+  )
+}
+
+///|
+test "primary CD takes precedence over legacy time scaling and rotation" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/1", 15), ("t61/1 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let axis = moc2_card(
+      moc2_card(m.to_fits(l), slot, "TCTYP1", "'TCB'"),
+      slot + 1,
+      "TCUNI1",
+      "'us'",
+    )
+    let raw = moc2_time_frame(axis, slot + 2)
+    for cd in ["TCD1_1", "TC1_1"] {
+      for key in ["TCDLT1", "TCDE1", "TCROT1"] {
+        let legacy = moc2_card(raw, slot + 4, key, "2")
+        let f = moc2_card(legacy, slot + 5, cd, "1")
+        assert_true(Moc2::from_fits(f, l).equals(m))
+        moc2_reject(() => Moc2::from_fits(legacy, l))
+        moc2_reject(() => {
+          Moc2::from_fits(moc2_card(legacy, slot + 5, cd, "0.5"), l)
+        })
+        moc2_reject(() => Moc2::from_fits(moc2_card(f, slot + 4, key, "'2'"), l))
+        moc2_reject(() => {
+          Moc2::from_fits(moc2_card(f, slot + 4, key, "NOTNUM"), l)
+        })
+      }
+    }
+  }
+}
+
+///|
+test "FITS affine reference pixels cancel only against the exact reference value" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/100", 15), ("t61/100 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let axis = moc2_card(
+      moc2_card(m.to_fits(l), slot, "TCTYP1", "'TCB'"),
+      slot + 1,
+      "TCUNI1",
+      "'us'",
+    )
+    let raw = moc2_time_frame(axis, slot + 2)
+    for
+      (p, v, ok) in [
+        ("1", "1", true),
+        ("-2.50", "-25D-1", true),
+        ("+0.125E1", "1.25000", true),
+        ("-0.0", "0E35", true),
+        ("9007199254740993", "9007199254740992", false),
+        ("1", "1.00000000000000001", false),
+        ("1E-400", "1E-401", false),
+        ("1E-400", "0", false),
+        ("2", "-2", false),
+        ("2.", "NaN", false),
+      ] {
+      let frame = moc2_card(
+        moc2_card(raw, slot + 4, "TCRPX1", p),
+        slot + 5,
+        "TCRVL1",
+        v,
+      )
+      for card in [frame, moc2_card(frame, slot + 6, "TCD1_1", "1")] {
+        if ok {
+          assert_true(Moc2::from_fits(card, l).equals(m))
+        } else {
+          moc2_reject(() => Moc2::from_fits(card, l))
+        }
+      }
+    }
+  }
+}
+
+///|
+test "FITS time PC and increment must jointly encode an exact unit slope" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/100", l)
+  let axis = moc2_card(
+    moc2_card(m.to_fits(l), 15, "TCTYP1", "'TIME'"),
+    16,
+    "TCUNI1",
+    "'us'",
+  )
+  let raw = moc2_time_frame(axis, 17)
+  for
+    (pc, scale, ok) in [
+      ("0.5", "2", true),
+      ("-1", "-1", true),
+      ("0.125", "8", true),
+      ("25.00", "4D-2", true),
+      ("0.02", "50", true),
+      ("2", "-0.5", false),
+      ("3", "0.333333333333333333", false),
+      ("2", "0.50000000000000001", false),
+      ("1E-400", "1E401", false),
+      ("0", "0", false),
+    ] {
+    let raw = moc2_card(moc2_card(raw, 19, "TPC1_1", pc), 20, "TCDLT1", scale)
+    if ok {
+      assert_true(Moc2::from_fits(raw, l).equals(m))
+    } else {
+      moc2_reject(() => Moc2::from_fits(raw, l))
+    }
+  }
+}
+
+///|
+test "FITS barycentric time reference positions use three significant letters" {
+  let l = MocLimits::default()
+  for (text, slot) in [("t61/1", 15), ("t61/1 s29/2", 17)] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l)
+    for key in ["TREFPOS", "TRPOS1"] {
+      for position in ["'BARYCENT'", "'BARYCENTRE'", "'BAR'", "'BARYCENTER'"] {
+        let data = moc2_card(raw, slot, key, position)
+        assert_true(Moc2::from_fits(data, l).equals(m))
+      }
+      for
+        wrong in [
+          "'BA'", "'BarYCent'", "'EMBARYCENTER'", "'GEOCENTR'", "' BAR'",
+        ] {
+        moc2_reject(() => Moc2::from_fits(moc2_card(raw, slot, key, wrong), l))
+      }
+    }
+    let topo = moc2_card(raw, slot, "TREFPOS", "'TOPOCENT'")
+    let bar = moc2_card(topo, slot + 1, "TRPOS1", "'BARYCENT'")
+    assert_true(Moc2::from_fits(bar, l).equals(m))
+    let other = moc2_card(bar, slot, "TREFPOS", "'BARYCENTRE'")
+    moc2_reject(() => {
+      Moc2::from_fits(moc2_card(other, slot + 1, "TRPOS1", "'EMBARYCE'"), l)
+    })
   }
 }

@@ -276,3 +276,103 @@ test "exact half-sine latitudes assign equatorial vertices consistently at every
     }
   }
 }
+
+///|
+test "immediately beyond a latitude vertex keeps a masked observation in the next row" {
+  let g = Grid::new(8)
+  let q = LonLat::degrees(0.0, 30.000000000000004)
+  assert_eq(g.lonlat_to_nested(q), 319)
+  let m = Catalog::new(g, [q], 1).bin_values([Some(12.0)], [2.0], 768).sums()
+  let mask = g.query_box(LonLatBox::degrees(359.0, 2.0, -90.0, 90.0), 768, 2000)
+  assert_eq(m.masked(mask.reorder(Nested, 768)).summary().unwrap().sum(), 24.0)
+  for level in 2..<14 {
+    let grid = Grid::from_level(level)
+    let n = grid.nside()
+    for sign in [-1, 1] {
+      let row = 2 * n - sign * 3 * n / 4
+      let x = if n == 4 { 45.0 / n.to_double() } else { 0.0 }
+      for delta in [-1, 1] {
+        let y = (30.0.reinterpret_as_int64() + delta.to_int64()).reinterpret_as_double()
+        let p = LonLat::degrees(x, sign.to_double() * y)
+        assert_eq(
+          grid.pixel_ring(grid.lonlat_to_ring(p)).number(),
+          row - sign * delta,
+        )
+        assert_eq(grid.vector_to_nested(p.vector()), grid.lonlat_to_nested(p))
+      }
+    }
+  }
+}
+
+///|
+test "degree edge decisions match independent high precision projection in belt and caps" {
+  let grid = Grid::new(4)
+  // For these binary64 inputs, 60-decimal-digit sine gives values strictly
+  // below 2/3, above 1/3 and below 11/12 respectively. In the cap at 45
+  // degrees each local coordinate is 2*sqrt(3*(1-z)), just above one.
+  for
+    (x, y, face, a, b) in [
+      (0.0, 41.810314895778596, 4, 3, 3),
+      (0.0, 19.47122063449069, 4, 3, 3),
+      (45.0, 66.44353569089877, 0, 2, 2),
+    ] {
+    for j in 0..<4 {
+      let p = LonLat::degrees(x + 90.0 * j.to_double(), y)
+      let target = grid.face_pixel(FaceXY::new(grid, face + j, a, b))
+      assert_eq(grid.lonlat_to_nested(p), target)
+      assert_eq(grid.lonlat_to_ring(p), grid.nested_to_ring(target))
+      let sub = Grid::new(8)
+      assert_eq(sub.lonlat_to_nested(p) / 4, target)
+    }
+  }
+}
+
+///|
+test "signed western grid meridians retain both neighbours in the input unit" {
+  for level in 1..<14 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    let start = 6 * n * n - 2 * n
+    for k in 1..<(4 * n) {
+      let phase = k.to_double() / n.to_double()
+      let degrees = -phase * 90.0
+      let radians = -phase * (@math.PI / 2.0)
+      for side in [-1L, 0L, 1L] {
+        let expected = start + 4 * n - k - (if side > 0L { 1 } else { 0 })
+        let d = (degrees.reinterpret_as_int64() + side).reinterpret_as_double()
+        let r = (radians.reinterpret_as_int64() + side).reinterpret_as_double()
+        for p in [LonLat::degrees(d, 0.0), LonLat::new(r, 0.0)] {
+          assert_eq(g.lonlat_to_ring(p), expected)
+          assert_eq(g.lonlat_to_nested(p), g.ring_to_nested(expected))
+        }
+      }
+    }
+  }
+}
+
+///|
+test "near the seam the projected latitude can dominate a western displacement" {
+  let g = Grid::new(8)
+  for sign in [-1, 1] {
+    let y = sign.to_double() * 1.0e-14
+    for p in [LonLat::degrees(-1.0e-15, y), LonLat::new(-1.0e-17, y * 0.01)] {
+      let expected = 368 - sign * 32
+      assert_eq(g.lonlat_to_ring(p), expected)
+      assert_eq(g.lonlat_to_nested(p), g.ring_to_nested(expected))
+    }
+    assert_eq(g.lonlat_to_ring(LonLat::degrees(-1.0e-13, y)), 399)
+  }
+}
+
+///|
+test "projection reduces a negative longitude before converting its unit" {
+  let g = Grid::new(2)
+  let a = LonLat::degrees(-1.0e-14, 5.0e-14)
+  let unit = @math.PI / 180.0
+  let b = LonLat::new(-1.0e-14 * unit, 5.0e-14 * unit)
+  assert_eq(a.separation(b), 0.0)
+  for p in [a, b] {
+    assert_eq(g.lonlat_to_nested(p), 19)
+    assert_eq(g.lonlat_to_ring(p), g.nested_to_ring(19))
+  }
+}

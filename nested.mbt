@@ -23,14 +23,19 @@ fn projection_floor(x : Double, offset : Double) -> Int32 {
 fn grid_phase(point : LonLat) -> Double {
   // Do not compare a degree input through a separately rounded radian
   // projection: at 247.5 degrees that moves even an exact vertex east.
+  // Compare to the signed meridian before adding a turn. For example,
+  // -22.5 and its immediate western neighbour both round to 337.5.
   let (lon, quadrant) = match point.lon_deg {
-    Some(x) => (canonical_degrees(x), 90.0)
-    None => (point.lon, @math.PI / 2.0)
+    Some(x) => (x % 360.0, 90.0)
+    None => (point.phase_lon, @math.PI / 2.0)
   }
-  let phase = lon / quadrant
+  let offset = if lon < 0.0 { 4.0 } else { 0.0 }
+  let raw = lon / quadrant
+  let phase = offset + raw
   let steps = 2.0 * 8192.0
-  let nearest = @math.round(phase * steps) / steps
-  let edge = nearest * quadrant
+  let signed = @math.round(raw * steps) / steps
+  let nearest = offset + signed
+  let edge = signed * quadrant
   if lon == edge {
     nearest
   } else if phase == nearest {
@@ -42,30 +47,182 @@ fn grid_phase(point : LonLat) -> Double {
 }
 
 ///|
+// Only a candidate close to an integer projection needs the low word.
+// The trigger is not a tolerance for accepting a pixel: the sign of the
+// recomputed residual, including in the polar cap, decides ownership.
+priv struct EdgeValue {
+  hi : Double
+  lo : Double
+}
+
+///|
+fn edge_sum(a : Double, b : Double) -> EdgeValue {
+  let s = a + b
+  let v = s - a
+  { hi: s, lo: a - (s - v) + (b - v), }
+}
+
+///|
+fn EdgeValue::add(self : EdgeValue, other : EdgeValue) -> EdgeValue {
+  let v = edge_sum(self.hi, other.hi)
+  edge_sum(v.hi, v.lo + (self.lo + other.lo))
+}
+
+///|
+fn EdgeValue::neg(self : EdgeValue) -> EdgeValue {
+  { hi: -self.hi, lo: -self.lo, }
+}
+
+///|
+// Split each significand at 27 bits so the high product is exact. All
+// operands here are bounded local angles, grid sizes or series terms.
+fn EdgeValue::times(self : EdgeValue, other : EdgeValue) -> EdgeValue {
+  let a = self.hi
+  let b = other.hi
+  let sa = 134217729.0 * a
+  let sb = 134217729.0 * b
+  let ah = sa - (sa - a)
+  let bh = sb - (sb - b)
+  let al = a - ah
+  let bl = b - bh
+  let p = a * b
+  let residue = ah * bh - p + ah * bl + al * bh + al * bl
+  edge_sum(p, residue + (self.lo * b + self.hi * other.lo))
+}
+
+///|
+fn edge_value(x : Double) -> EdgeValue {
+  { hi: x, lo: 0.0, }
+}
+
+///|
+fn EdgeValue::divide(self : EdgeValue, d : Double) -> EdgeValue {
+  let q = self.hi / d
+  let p = edge_value(q).times(edge_value(d))
+  edge_sum(q, (self.hi - p.hi + (self.lo - p.lo)) / d)
+}
+
+///|
+// In the belt x <= asin(2/3); in the cap use half the colatitude.
+// The omitted term is at most 0.74^29/29! < 2e-35.
+fn EdgeValue::sine(self : EdgeValue) -> EdgeValue {
+  let square = self.times(self).neg()
+  let mut factor = edge_value(1.0)
+  for k = 26; k >= 2; k = k - 2 {
+    factor = edge_value(1.0).add(
+      square.times(factor).divide((k * (k + 1)).to_double()),
+    )
+  }
+  self.times(factor)
+}
+
+///|
+fn EdgeValue::floor_index(self : EdgeValue) -> Int32 {
+  let line = @math.floor(self.hi)
+  if self.hi == line && self.lo < 0.0 {
+    line.to_int() - 1
+  } else {
+    line.to_int()
+  }
+}
+
+///|
+fn near_grid_line(x : Double, n : Double) -> Bool {
+  (x - @math.round(x)).abs() <= 8.0e-15 * n
+}
+
+///|
+fn edge_radians() -> EdgeValue {
+  { hi: @math.PI / 180.0, lo: 2.9486522708701687e-19, }
+}
+
+///|
+fn edge_indices(
+  point : LonLat,
+  sector : Int32,
+  tp : Double,
+  n : Double,
+) -> (Bool, Int32, Int32) {
+  let radians = edge_radians()
+  let half_pi : EdgeValue = { hi: @math.PI / 2.0, lo: 6.123233995736766e-17, }
+  let a = match point.lat_deg {
+    Some(y) => edge_value(y.abs()).times(radians)
+    None => edge_value(point.lat.abs())
+  }
+  let t = match point.lon_deg {
+    Some(x) => {
+      let lon = x % 360.0
+      let origin = if lon < 0.0 { sector - 4 } else { sector }
+      edge_sum(lon, -origin.to_double() * 90.0).divide(90.0)
+    }
+    None => {
+      // Published grid meridians have exact dyadic phases. Else restore
+      // the division residual before subtracting the quadrant.
+      let origin = if point.phase_lon < 0.0 { sector - 4 } else { sector }
+      let phase = tp + origin.to_double()
+      if phase * 16384.0 == @math.round(phase * 16384.0) &&
+        point.phase_lon == phase * half_pi.hi {
+        edge_value(tp)
+      } else {
+        let rem = edge_value(point.phase_lon).add(
+          half_pi.times(edge_value(phase)).neg(),
+        )
+        edge_value(tp).add(rem.divide(half_pi.hi))
+      }
+    }
+  }
+  let size = edge_value(n)
+  if a.hi <= 0.73 {
+    let z = a.sine()
+    let diff = z.times(edge_value(3.0)).add(edge_value(-2.0))
+    if diff.hi <= 0.0 {
+      let base = t.add(edge_value(0.5))
+      let shift = z.times(edge_value(0.75))
+      return (
+        true,
+        base.add(shift.neg()).times(size).floor_index(),
+        base.add(shift).times(size).floor_index(),
+      )
+    }
+  }
+  let colat = half_pi.add(a.neg()).divide(2.0)
+  let root6 : EdgeValue = { hi: 2.449489742783178, lo: 2.1686165181032462e-16, }
+  let r = colat.sine().times(root6).times(size)
+  let limit = n.to_int() - 1
+  (
+    false,
+    r.times(t).floor_index().max(0).min(limit),
+    r.times(edge_value(1.0).add(t.neg())).floor_index().max(0).min(limit),
+  )
+}
+
+///|
 // Decide edge ownership once for both orderings. Keep longitude local to
 // its quadrant so adding a large phase cannot erase a small edge offset.
 fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
   // A latitude whose sine is exactly 1/2 places the projected point
   // on an integer vertex. sin(round(pi/6)) can land one ulp below it.
-  let half_sine = match point.lat_deg {
-    Some(y) => y.abs() == 30.0
-    None => point.lat.abs() == deg_to_rad(30.0)
+  let (latitude, knot) = match point.lat_deg {
+    Some(y) => (y.abs(), 30.0)
+    None => (point.lat.abs(), deg_to_rad(30.0))
   }
-  let z = if half_sine {
-    if point.lat < 0.0 {
-      -0.5
-    } else {
-      0.5
-    }
+  let sine = @math.sin(point.lat.abs())
+  // Preserve the strict side even when sin rounds a neighbour to 1/2.
+  // The next representable sine on that side keeps floor monotone.
+  let za = if latitude == knot {
+    0.5
+  } else if sine == 0.5 {
+    let side = if latitude < knot { -1L } else { 1L }
+    (0.5.reinterpret_as_int64() + side).reinterpret_as_double()
   } else {
-    @math.sin(point.lat)
+    sine
   }
-  let za = z.abs()
   let tt = grid_phase(point)
   let sector = @math.floor(tt).to_int().min(3)
   let tp = tt - sector.to_double()
   let n = self.nside
-  if za <= 2.0 / 3.0 {
+  let size = n.to_double()
+  let (belt, lo, hi) = if za <= 2.0 / 3.0 {
     // Measure from the nearer latitude anchor. Near the equator, rounding
     // 0.5 - 0.75*abs(z) first can erase the entire latitude displacement.
     // For n=1 the equatorial anchor is a half-step, not an integer.
@@ -79,7 +236,44 @@ fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
       let d = n.to_double() * (0.5 - 0.75 * za)
       (projection_floor(x, d), n + projection_floor(x, -d))
     }
-    let (jp, jm) = if z < 0.0 { (hi, lo) } else { (lo, hi) }
+    let y = size * (0.75 * za)
+    let middle = x + size / 2.0
+    if latitude != knot &&
+      latitude != 0.0 &&
+      (
+        near_grid_line(middle - y, size) ||
+        near_grid_line(middle + y, size) ||
+        (za - 2.0 / 3.0).abs() < 2.0e-15
+      ) {
+      edge_indices(point, sector, tp, size)
+    } else {
+      (true, lo, hi)
+    }
+  } else {
+    let tmp = if point.lat.abs() == @math.PI / 2.0 {
+      0.0
+    } else {
+      n.to_double() * @math.cos(point.lat) * (3.0 / (1.0 + za)).sqrt()
+    }
+    let a = tp * tmp
+    let b = (1.0 - tp) * tmp
+    if tmp > 0.0 &&
+      (
+        (a > 0.5 && near_grid_line(a, size)) ||
+        (b > 0.5 && near_grid_line(b, size)) ||
+        (za - 2.0 / 3.0).abs() < 2.0e-15
+      ) {
+      edge_indices(point, sector, tp, size)
+    } else {
+      (
+        false,
+        @math.floor(a).to_int().min(n - 1),
+        @math.floor(b).to_int().min(n - 1),
+      )
+    }
+  }
+  if belt {
+    let (jp, jm) = if point.lat < 0.0 { (hi, lo) } else { (lo, hi) }
     let face = if jp / n == jm / n {
       4 + (sector + jp / n) % 4
     } else if jp < jm {
@@ -89,14 +283,8 @@ fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
     }
     { face, x: jm % n, y: n - jp % n - 1, }
   } else {
-    let tmp = if point.lat.abs() == @math.PI / 2.0 {
-      0.0
-    } else {
-      n.to_double() * @math.cos(point.lat) * (3.0 / (1.0 + za)).sqrt()
-    }
-    let jp = @math.floor(tp * tmp).to_int().min(n - 1)
-    let jm = @math.floor((1.0 - tp) * tmp).to_int().min(n - 1)
-    if z >= 0.0 {
+    let (jp, jm) = (lo, hi)
+    if point.lat >= 0.0 {
       { face: sector, x: n - jm - 1, y: n - jp - 1, }
     } else {
       { face: sector + 8, x: jp, y: jm, }

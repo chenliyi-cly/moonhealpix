@@ -164,6 +164,9 @@ fn fits_check_structure(
 ) -> Unit raise HealpixError {
   // Neither HDU has a heap (PCOUNT = 0); the primary has no groups.
   if key == "THEAP" ||
+    key == "GROUPS" ||
+    (primary && key == "XTENSION") ||
+    (!primary && (key == "SIMPLE" || key == "EXTEND")) ||
     (primary && (key == "PCOUNT" || key == "GCOUNT" || key == "TFIELDS")) {
     raise InvalidData
   }
@@ -190,8 +193,53 @@ fn fits_check_structure(
     | "TNULL"
     | "TTYPE"
     | "TUNIT"
+    | "TCTY"
+    | "TCUN"
+    | "TCRV"
+    | "TCRP"
+    | "TCDE"
+    | "TCROT"
+    | "TCTYP"
+    | "TCUNI"
+    | "TCDLT"
+    | "TCRVL"
+    | "TCRPX"
+    | "TRPOS"
+    | "RADE"
+    | "EQUI"
     | "TDISP" => if primary || key[i:] != "1" { raise InvalidData }
     _ => ()
+  }
+}
+
+///|
+// FITS 4.0 Table 22. Resolve short and long primary pixel-list WCS
+// keywords before checking duplicates. An alternate axis (A..Z suffix)
+// does not replace the primary one. This table has exactly one column.
+fn fits_column_key(key : String) -> String raise HealpixError {
+  match key {
+    "TCTY1" => "TCTYP1"
+    "TCUN1" => "TCUNI1"
+    "TCRV1" => "TCRVL1"
+    "TCRP1" => "TCRPX1"
+    "TCDE1" => "TCDLT1"
+    "TC1_1" | "TCD1_1" => "TCD1_1"
+    "TP1_1" | "TPC1_1" => "TPC1_1"
+    _ => {
+      if key.length() >= 5 &&
+        key.at(key.length() - 1).to_int() >= 48 &&
+        key.at(key.length() - 1).to_int() <= 57 {
+        for prefix in ["TPC", "TCD", "TC", "TP"] {
+          if key.has_prefix(prefix) &&
+            key.at(prefix.length()).to_int() >= 48 &&
+            key.at(prefix.length()).to_int() <= 57 &&
+            key.contains("_") {
+            raise InvalidData
+          }
+        }
+      }
+      key
+    }
   }
 }
 
@@ -229,7 +277,8 @@ fn FitsStream::header(
       raise InvalidData
     }
     let assign = r.chars(2)
-    let body = r.chars(70).trim().to_owned()
+    let raw = r.chars(70)
+    let body = raw.trim().to_owned()
     if key == "END" {
       if assign != "  " || body != "" {
         raise InvalidData
@@ -242,9 +291,46 @@ fn FitsStream::header(
       }
       break
     }
+    let key = if primary { key } else { fits_column_key(key) }
     fits_check_structure(key, primary)
-    match key {
+    // A reference frame in a different HDU does not define the MOC table.
+    let ref_string = match key {
+      "RADESYS"
+      | "RADECSYS"
+      | "RADE1"
+      | "TREFPOS"
+      | "TRPOS1"
+      | "DATEREF"
+      | "TCTYP1"
+      | "TTYPE1"
+      | "TIMEUNIT"
+      | "TUNIT1"
+      | "TCUNI1" => true
+      _ => false
+    }
+    let ref_number = match key {
+      "EQUINOX"
+      | "EPOCH"
+      | "EQUI1"
+      | "JDREF"
+      | "JDREFI"
+      | "JDREFF"
+      | "MJDREF"
+      | "MJDREFI"
+      | "MJDREFF"
+      | "TIMEOFFS"
+      | "TIMEZERO"
+      | "TCRVL1"
+      | "TCRPX1"
+      | "TCROT1"
+      | "TPC1_1"
+      | "TCD1_1"
+      | "TCDLT1" => true
+      _ => false
+    }
+    let standard = match key {
       "SIMPLE"
+      | "EXTEND"
       | "BITPIX"
       | "NAXIS"
       | "XTENSION"
@@ -264,43 +350,71 @@ fn FitsStream::header(
       | "COORDSYS"
       | "TSCAL1"
       | "TZERO1"
-      | "TNULL1" => {
-        if assign != "= " || fields.contains(key) {
-          raise InvalidData
-        }
-        let quoted = body.has_prefix("'")
-        let string_field = match key {
-          "XTENSION"
-          | "TFORM1"
-          | "TDIM1"
-          | "MOCVERS"
-          | "MOCDIM"
-          | "ORDERING"
-          | "TIMESYS"
-          | "COORDSYS" => true
-          _ => false
-        }
-        if quoted != string_field {
-          raise InvalidData
-        }
-        let mut end = if quoted { 1 } else { 0 }
-        while end < body.length() &&
-              body.at(end).to_int() != (if quoted { 39 } else { 47 }) {
+      | "TNULL1" => true
+      _ => false
+    }
+    if standard || (!primary && (ref_string || ref_number)) {
+      if assign != "= " || fields.contains(key) {
+        raise InvalidData
+      }
+      let quoted = body.has_prefix("'")
+      let string_field = match key {
+        "XTENSION"
+        | "TFORM1"
+        | "TDIM1"
+        | "MOCVERS"
+        | "MOCDIM"
+        | "ORDERING"
+        | "TIMESYS"
+        | "COORDSYS" => true
+        _ => ref_string
+      }
+      if quoted != string_field {
+        raise InvalidData
+      }
+      let mut end = if quoted { 1 } else { 0 }
+      while end < body.length() {
+        let c = body.at(end).to_int()
+        if quoted && c == 39 {
+          // Two quotes inside a FITS string encode one literal quote.
+          // Keep the pair opaque (e.g. an optional TFORM suffix).
+          if end + 1 >= body.length() || body.at(end + 1).to_int() != 39 {
+            break
+          }
+          end += 2
+        } else if !quoted && c == 47 {
+          break
+        } else {
           end += 1
         }
-        if quoted &&
-          (
-            end == body.length() ||
-            !(body[end + 1:].trim().is_empty() ||
-            body[end + 1:].trim().has_prefix("/"))
-          ) {
+      }
+      if quoted &&
+        (
+          end == body.length() ||
+          !(body[end + 1:].trim().is_empty() ||
+          body[end + 1:].trim().has_prefix("/"))
+        ) {
+        raise InvalidData
+      }
+      let from = if quoted { 1 } else { 0 }
+      // Only trailing spaces are insignificant inside a quoted value.
+      let value = body[from:end].trim_end().to_owned()
+      // FITS §§4.2, 4.4, 7.3.1: only mandatory cards are fixed-format.
+      // TFORM1 is mandatory even though its position is not fixed.
+      if card < required.length() || key == "TFORM1" {
+        if quoted {
+          if !raw.has_prefix("'") || (key == "XTENSION" && end != 9) {
+            raise InvalidData
+          }
+        } else if value.length() > 20 ||
+          !raw.has_prefix(String::make(20 - value.length(), ' ') + value) {
           raise InvalidData
         }
-        let from = if quoted { 1 } else { 0 }
-        // Only trailing spaces are insignificant inside a quoted value.
-        fields[key] = body[from:end].trim_end().to_owned()
       }
-      _ => ()
+      if key == "EXTEND" && value != "T" && value != "F" {
+        raise InvalidData
+      }
+      fields[key] = value
     }
   }
   fields
@@ -340,13 +454,11 @@ fn fits_num(
 }
 
 ///|
-/// FITS 4.0 section 7.3: an omitted repeat count means one element.
+/// FITS 4.0 section 7.3.1: rTa. The repeat count defaults to one;
+/// the optional suffix after the type does not change storage width.
 fn fits_scalar_width(form : String) -> Int32 raise HealpixError {
   let r : MocReader = { text: form, pos: 0, }
   if r.peek() >= 48 && r.peek() <= 57 && r.number(false) != 1 {
-    raise InvalidData
-  }
-  if r.pos + 1 != form.length() {
     raise InvalidData
   }
   match r.peek() {
@@ -383,59 +495,275 @@ fn fits_scalar_shape(shape : String) -> Unit raise HealpixError {
 /// Test FITS decimal metadata exactly, without rounding a non-identity
 /// transform into one (or underflowing a nonzero offset to zero).
 fn fits_identity_value(text : String, one~ : Bool) -> Bool {
+  fits_decimal(text, if one { "1" } else { "" }, 1, false)
+}
+
+///|
+// Significant digits omit leading/trailing zeroes. The decimal position is
+// relative to the first significant digit; the empty sequence denotes zero.
+#derive(Eq)
+priv struct FitsNumber {
+  digits : String
+  places : Int32
+  negative : Bool
+}
+
+///|
+fn fits_number(text : String) -> FitsNumber? {
   let r : MocReader = { text, pos: 0, }
-  if r.peek() == 45 && one {
-    return false
-  }
-  if r.peek() == 43 || r.peek() == 45 {
+  let negative = r.peek() == 45
+  if negative || r.peek() == 43 {
     r.pos += 1
   }
   let mut digits = 0
   let mut point = -1
-  let mut unit = -1
+  let mut start = -1
+  let mut end = 0
+  let buf = StringBuilder()
   while true {
     let c = r.peek()
     if c == 46 && point < 0 {
       point = digits
     } else if c >= 48 && c <= 57 {
       if c != 48 {
-        if !one || c != 49 || unit >= 0 {
-          return false
+        if start < 0 {
+          start = digits
         }
-        unit = digits
+        end = digits + 1
       }
+      buf.write_char(c.to_char().unwrap())
       digits += 1
     } else {
       break
     }
     r.pos += 1
   }
-  if digits == 0 || (one && unit < 0) {
-    return false
+  if digits == 0 {
+    return None
   }
   let mut exponent = 0
-  if r.peek() == 69 || r.peek() == 68 { // E or D
+  if r.peek() == 69 || r.peek() == 68 {
     r.pos += 1
-    let negative = r.peek() == 45
-    if negative || r.peek() == 43 {
+    let neg = r.peek() == 45
+    if neg || r.peek() == 43 {
       r.pos += 1
     }
-    let start = r.pos
+    let pos = r.pos
     while r.peek() >= 48 && r.peek() <= 57 {
-      // A card has at most 70 value characters. A larger shift can
-      // never produce one, but a zero mantissa is still exactly zero.
-      exponent = (exponent * 10 + r.peek() - 48).min(80)
+      // Bound work to the card, never to its exponent. Reject overly
+      // large nonzero exponents instead of comparing two saturated ones.
+      if start >= 0 {
+        if exponent > 9999999 {
+          return None
+        }
+        exponent = exponent * 10 + r.peek() - 48
+      }
       r.pos += 1
     }
-    if start == r.pos {
-      return false
+    if pos == r.pos {
+      return None
     }
-    if negative {
+    if neg {
       exponent = -exponent
     }
   }
+  if r.peek() != -1 {
+    return None
+  }
+  if start < 0 {
+    return Some({ digits: "", places: 1, negative: false, })
+  }
   let decimal = if point < 0 { digits } else { point }
-  r.peek() == -1 && (!one || decimal + exponent == unit + 1)
+  Some({
+    digits: buf.to_string()[start:end].to_owned(),
+    places: decimal + exponent - start,
+    negative,
+  })
+}
+
+///|
+fn fits_decimal(
+  text : String,
+  significant : String,
+  places : Int32,
+  minus : Bool,
+  syntax_only~ : Bool = false,
+) -> Bool {
+  match fits_number(text) {
+    None => false
+    Some(n) =>
+      syntax_only ||
+      (n.digits == significant && n.places == places && n.negative == minus)
+  }
+}
+
+///|
+// The sole time column has world coordinate (x-CRPIX)*s+CRVAL.
+// Test s=1 and CRPIX=CRVAL exactly. A binary64 conversion can hide
+// a whole tick. Each input fits one card (at most 70 decimal digits).
+fn fits_unit_slope(pc : String, scale : String) -> Bool {
+  guard fits_number(pc) is Some(a) else { return false }
+  guard fits_number(scale) is Some(b) else { return false }
+  let n = a.digits.length()
+  let m = b.digits.length()
+  if n == 0 || m == 0 || a.negative != b.negative {
+    return false
+  }
+  let product = Array::make(n + m, 0)
+  for i in 0..<n {
+    for j in 0..<m {
+      product[i + j + 1] += (a.digits.at(i).to_int() - 48) *
+        (b.digits.at(j).to_int() - 48)
+    }
+  }
+  for i = n + m - 1; i > 0; i = i - 1 {
+    product[i - 1] += product[i] / 10
+    product[i] %= 10
+  }
+  // After scaling, the only nonzero digit must be 1 in the units place.
+  let unit = a.places + b.places - 1
+  if unit < 0 || unit >= n + m {
+    return false
+  }
+  for i in 0..<(n + m) {
+    if product[i] != (if i == unit { 1 } else { 0 }) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn fits_reference(h : Map[String, String]) -> Bool {
+  guard fits_number(h.get_or_default("TCRPX1", "0")) is Some(pixel) else {
+    return false
+  }
+  fits_number(h.get_or_default("TCRVL1", "0")) == Some(pixel)
+}
+
+///|
+// In a sky table an equinox without RADESYS defaults to FK4 or FK5,
+// not ICRS (FITS 4.0 §8.3 and Table 22). In explicit ICRS the equinox
+// has no effect. Ignore other HDUs and alternate WCS descriptions.
+fn fits_moc_sky(h : Map[String, String]) -> Bool {
+  let mut frame = false
+  for key in ["RADESYS", "RADECSYS", "RADE1"] {
+    if h.get(key) is Some(value) {
+      if value != "ICRS" {
+        return false
+      }
+      frame = true
+    }
+  }
+  for key in ["EQUINOX", "EQUI1", "EPOCH"] {
+    if h.get(key) is Some(v) &&
+      (
+        !frame ||
+        !fits_decimal(v, "", 1, false, syntax_only=true) ||
+        (v.has_prefix("-") && !fits_identity_value(v, one=false))
+      ) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+// FITS 4.0 §9.2.2: a complete pair supersedes the single value; one
+// part alone cannot override it. MJD takes precedence over JD, then ISO.
+// Validate numeric syntax even in a shadowed keyword, without rounding.
+fn fits_moc_epoch(h : Map[String, String], time_axis : Bool) -> Bool {
+  for key in ["MJDREF", "MJDREFI", "MJDREFF", "JDREF", "JDREFI", "JDREFF"] {
+    if h.get(key) is Some(v) {
+      if !fits_decimal(v, "", 1, false, syntax_only=true) {
+        return false
+      }
+      if (key == "MJDREFI" || key == "JDREFI") &&
+        (v.contains(".") || v.contains("E") || v.contains("D")) {
+        return false
+      }
+    }
+  }
+  if h.get("MJDREFI") is Some(whole) && h.get("MJDREFF") is Some(part) {
+    return (
+        fits_decimal(whole, "2400001", 7, true) &&
+        fits_decimal(part, "5", 0, false)
+      ) ||
+      (fits_decimal(whole, "24", 7, true) && fits_decimal(part, "5", 0, true))
+  }
+  if h.get("MJDREF") is Some(v) {
+    return fits_decimal(v, "24000005", 7, true)
+  }
+  // Neither a lone integer nor a lone fraction with its default partner
+  // can denote -2400000.5 MJD.
+  if h.contains("MJDREFI") || h.contains("MJDREFF") {
+    return false
+  }
+  if h.get("JDREFI") is Some(whole) && h.get("JDREFF") is Some(part) {
+    return fits_identity_value(whole, one=false) &&
+      fits_identity_value(part, one=false)
+  }
+  if h.get("JDREF") is Some(v) {
+    return fits_identity_value(v, one=false)
+  }
+  // Ordinary MOC integer ranges have their own fixed epoch. An explicit
+  // FITS time axis instead defaults to MJD 0 (FITS 4.0 §9.2.2), not JD 0.
+  !time_axis &&
+  !h.contains("JDREFI") &&
+  !h.contains("JDREFF") &&
+  !h.contains("DATEREF")
+}
+
+///|
+// TCB ticks count microseconds from JD 0 = MJD -2400000.5. Optional
+// FITS timing metadata must not reinterpret the same integer endpoints.
+fn fits_moc_clock(h : Map[String, String]) -> Bool {
+  let scale = h.get_or_default("TCTYP1", "TIME")
+  // Do not let an additional time axis reinterpret the MOC integer
+  // stream. Its FITS defaults are seconds and TOPOCENTER, independent
+  // of the TIMESYS scale (§§9.2.3, 9.3, 9.8.1). Column metadata wins.
+  let time_axis = h.contains("TCTYP1") ||
+    h.get_or_default("TTYPE1", "").to_upper() == "TIME"
+  let origin = if time_axis { "TOPOCENTER" } else { "BARYCENTER" }
+  // FITS 4.0, section 9.2.3, Table 31: TREFPOS and TRPOSn use only
+  // the first three case-sensitive letters (BARYCENT, BARYCENTRE, ...).
+  let position = h.get_or_default("TRPOS1", h.get_or_default("TREFPOS", origin))
+  if !position.has_prefix("BAR") {
+    return false
+  }
+  let unit = if time_axis { h.get_or_default("TIMEUNIT", "s") } else { "us" }
+  let column_unit = h.get_or_default("TUNIT1", unit)
+  // Only the legacy TIME designator is case-insensitive (§9.2.1).
+  // FITS §8: CD includes the scale. Retained CDELT and CROTA are
+  // legacy hints only in that case; still require numeric FITS values.
+  let cd = h.contains("TCD1_1")
+  let scale_step = h.get_or_default("TCDLT1", "1")
+  let rotation = h.get_or_default("TCROT1", "0")
+  if h.contains("TPC1_1") && (cd || h.contains("TCROT1")) {
+    return false
+  }
+  if cd {
+    if !fits_identity_value(h.get_or_default("TCD1_1", "1"), one=true) ||
+      !fits_decimal(scale_step, "", 1, false, syntax_only=true) ||
+      !fits_decimal(rotation, "", 1, false, syntax_only=true) {
+      return false
+    }
+  } else if !fits_identity_value(rotation, one=false) ||
+    !fits_unit_slope(h.get_or_default("TPC1_1", "1"), scale_step) {
+    return false
+  }
+  if (scale.to_upper() != "TIME" && scale != "TCB") ||
+    !fits_reference(h) ||
+    h.get_or_default("TCUNI1", column_unit) != "us" ||
+    h.get_or_default("TUNIT1", "us") != "us" {
+    return false
+  }
+  for key in ["TIMEOFFS", "TIMEZERO"] {
+    if h.get(key) is Some(v) && !fits_identity_value(v, one=false) {
+      return false
+    }
+  }
+  fits_moc_epoch(h, time_axis)
 }
 
 ///|
@@ -569,7 +897,9 @@ pub fn Moc2::from_fits(
   } else {
     let o = fits_num(h, "MOCORD_S")
     axis_unit(false, o) |> ignore
-    if fits_field(h, "COORDSYS") != "C" {
+    // MOC fixes the axis semantics. Do not let an optional FITS frame
+    // or a column-specific override silently relabel the same integers.
+    if fits_field(h, "COORDSYS") != "C" || !fits_moc_sky(h) {
       raise InvalidData
     }
     o
@@ -579,7 +909,7 @@ pub fn Moc2::from_fits(
   } else {
     let o = fits_num(h, "MOCORD_T")
     axis_unit(true, o) |> ignore
-    if fits_field(h, "TIMESYS") != "TCB" {
+    if fits_field(h, "TIMESYS") != "TCB" || !fits_moc_clock(h) {
       raise InvalidData
     }
     o

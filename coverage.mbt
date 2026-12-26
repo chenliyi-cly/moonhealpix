@@ -92,6 +92,11 @@ pub fn PixelSet::reorder(
   ordering : Ordering,
   max_pixels : Int32,
 ) -> PixelSet raise HealpixError {
+  // No expansion is needed for unchanged ordering, but a negative
+  // budget is invalid even for an empty selection.
+  if max_pixels < 0 {
+    raise ResourceLimit
+  }
   if ordering == self.ordering {
     return PixelSet::new(self.grid, ordering, self.spans)
   }

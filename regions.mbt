@@ -3,11 +3,26 @@
 /// Latitude interval is closed. width=0 is empty, width=2*pi is full longitude.
 pub struct LonLatBox {
   west : Double
-  priv east : Double
+  priv radian_bounds : (Double, Double)
+  priv longitude_bounds : (Double, Double, Double)?
   priv latitude_bounds : (Double, Double)?
   width : Double
   south : Double
   north : Double
+}
+
+///|
+// Use the nearer representation of the seam for comparison, not the
+// [0,turn) coordinate used for scanning rings. Adding a turn to a tiny
+// negative offset can map many distinct inputs to a single Double.
+fn box_phase(value : Double, period : Double) -> Double {
+  let half = period / 2.0
+  let p = principal_phase(angle_remainder(value, period), half)
+  if p == -half {
+    half
+  } else {
+    p
+  }
 }
 
 ///|
@@ -21,9 +36,27 @@ fn wrapped_east(west : Double, width : Double, period : Double) -> Double {
   if increment == 0.0 ||
     increment >= period ||
     (increment - width).abs() > 4.0 * 2.220446049250313e-16 * period {
-    wrap_angle(wrap_angle(west, period) + width, period)
+    // Reduce in the signed frame. Rounding a negative start into [0,turn)
+    // can move the end of a vanishing interval *behind* its start.
+    let delta = if width > period / 2.0 { width - period } else { width }
+    if period == 360.0 {
+      // A binary remainder of a multi-turn decimal can be farther from
+      // the normalized west than the entire width. Use the same phase
+      // for both endpoints. Keep a recoverable width on that grid too.
+      match (degree_units(west), degree_units(width)) {
+        (Some(w), Some(d)) =>
+          principal_phase((w + d) % 360000000000.0, 180000000000.0) / 1.0e9
+        _ => box_degree_phase(west) + delta
+      }
+    } else {
+      angle_remainder(box_phase(west, period) + delta, period)
+    }
+    // Keep the same input as the following box. A degree remainder can
+    // otherwise lose the last decimal digit before box_degree_phase.
+  } else if period == 360.0 {
+    end
   } else {
-    wrap_angle(end, period)
+    angle_remainder(end, period)
   }
 }
 
@@ -48,11 +81,12 @@ pub fn LonLatBox::new(
   let east = wrapped_east(west, width, 2.0 * @math.PI)
   {
     west: wrap_longitude(west),
-    east,
+    radian_bounds: (angle_remainder(west, 2.0 * @math.PI), east),
     width,
     south,
     north,
     latitude_bounds: None,
+    longitude_bounds: None,
   }
 }
 
@@ -73,17 +107,23 @@ pub fn LonLatBox::degrees(
   }
   // Compute both endpoints in the input unit before conversion. Comparing
   // a rounded difference with a separately rounded width loses shared edges.
-  let start = wrap_angle(west, 360.0)
+  let start = canonical_degrees(west)
   let box = LonLatBox::new(
     deg_to_rad(start),
     deg_to_rad(width),
     deg_to_rad(south),
     deg_to_rad(north),
   )
+  let end = wrapped_east(west, width, 360.0)
   {
     ..box,
+    longitude_bounds: Some((west, end, width)),
     latitude_bounds: Some((south, north)),
-    east: deg_to_rad(wrapped_east(west, width, 360.0)),
+    width: if width > 0.0 && deg_to_rad(width) == 0.0 {
+      1L.reinterpret_as_double()
+    } else {
+      box.width
+    },
   }
 }
 
@@ -94,27 +134,96 @@ fn LonLatBox::within_latitude(
   lat : Double,
   degrees : Double?,
 ) -> Bool {
-  match (self.latitude_bounds, degrees) {
-    (Some((lo, hi)), Some(x)) => x >= lo && x <= hi
-    _ => lat >= self.south && lat <= self.north
+  match self.latitude_bounds {
+    Some((lo, hi)) => {
+      let x = published_latitude(lat, degrees)
+      // Raw radians have no distinguished degree knot. A closed endpoint
+      // can have been supplied in either unit; accept exact equality in
+      // either representation, never a neighbourhood of the endpoint.
+      (x >= lo && x <= hi) ||
+      (degrees is None && (lat == self.south || lat == self.north))
+    }
+    None => lat >= self.south && lat <= self.north
+  }
+}
+
+///|
+// Normalize decimal aliases on their exact grid, before subtracting
+// a full turn. Off-grid inputs retain the original binary remainder.
+fn box_degree_phase(d : Double) -> Double {
+  if degree_units(d) is Some(n) {
+    box_phase(n, 360000000000.0) / 1.0e9
+  } else {
+    box_phase(d, 360.0)
   }
 }
 
 ///|
 pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
-  if !self.within_latitude(point.lat, point.lat_deg) || self.width == 0.0 {
+  let degrees = if point.ring_count != 0 {
+    Some(point.latitude_degrees())
+  } else {
+    point.lat_deg
+  }
+  if !self.within_latitude(point.lat, degrees) {
     return false
   }
-  if self.width == 2.0 * @math.PI {
-    return true
+  // Compare in the supplied unit. Adjacent degree values can project to
+  // identical radians, including the end and start of adjacent partitions.
+  let (x, west, east, width, turn) = match
+    (self.longitude_bounds, point.lon_deg) {
+    (Some((w, e, d)), Some(lon)) =>
+      (
+        box_degree_phase(lon),
+        box_degree_phase(w),
+        box_degree_phase(e),
+        d,
+        360.0,
+      )
+    (Some((w, e, _)), None) => {
+      // Use one branch for both endpoints of every adjacent partition.
+      let neg = point.phase_lon < 0.0
+      let turn = 2.0 * @math.PI
+      (
+        box_phase(point.phase_lon, turn),
+        box_phase(deg_to_rad(degree_on_branch(w, neg)), turn),
+        box_phase(deg_to_rad(degree_on_branch(e, neg)), turn),
+        self.width,
+        turn,
+      )
+    }
+    (None, deg) => {
+      let (w, e) = self.radian_bounds
+      let turn = 2.0 * @math.PI
+      let phase = match deg {
+        Some(d) if mixed_meridian(d, w) => w
+        Some(d) if mixed_meridian(d, e) => e
+        _ => point.phase_lon
+      }
+      (
+        box_phase(phase, turn),
+        box_phase(w, turn),
+        box_phase(e, turn),
+        self.width,
+        turn,
+      )
+    }
   }
-  if self.east > self.west {
-    point.lon >= self.west && point.lon < self.east
-  } else if self.east < self.west {
-    point.lon >= self.west || point.lon < self.east
+  if width == 0.0 {
+    false
+  } else if width == turn {
+    true
+  } else if east == west ||
+    ((if east > west { east - west } else { east - west + turn }) - width).abs() >
+    turn / 2.0 {
+    // When conversion or argument reduction rounds through the start,
+    // the directed arc differs by a whole turn. Use the requested width
+    // to distinguish a collapsed interval from its collapsed complement.
+    width > turn / 2.0 || x == west
+  } else if east > west {
+    x >= west && x < east
   } else {
-    // Rounding can collapse a very narrow interval or its complement.
-    self.width > @math.PI || point.lon == self.west
+    x >= west || x < east
   }
 }
 
@@ -135,21 +244,21 @@ pub fn Grid::query_box(
   if region.width == 0.0 {
     return PixelSet::new(self, Ring, [])
   }
-  // Derive candidate spans from the same endpoints used by contains,
-  // including a collapsed narrow interval or near-full turn.
-  let east = if region.east < region.west ||
-    (region.east == region.west && region.width > @math.PI) {
-    region.east + 2.0 * @math.PI
-  } else {
-    region.east
-  }
+  // Scan the requested width, not a turn inferred from rounded endpoints.
+  // The one-pixel padding below is larger than argument reduction errors
+  // at every supported resolution. contains decides endpoint ownership.
+  let east = region.west + region.width
   for number = 1; number <= self.ring_count(); number = number + 1 {
     if work >= max_work {
       raise ResourceLimit
     }
     work = work + 1
     let ring = self.ring_info(number)
-    if !region.within_latitude(ring.latitude, self.exact_ring_degrees(number)) {
+    let knot = published_latitude(
+      ring.latitude,
+      self.exact_ring_degrees(number),
+    )
+    if !region.within_latitude(ring.latitude, Some(knot)) {
       continue
     }
     if region.width == 2.0 * @math.PI {

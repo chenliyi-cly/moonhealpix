@@ -8,6 +8,57 @@ struct SphericalPolygon {
 }
 
 ///|
+// Near a coincident or antipodal pair a rounding error in one longitude
+// can be amplified by the inverse edge sine. Keep the low word through
+// subtraction of whole half-turns, converting only the degree operand.
+// Preserve exact rotations and the shared native grid for two degrees.
+fn polygon_arc(a : LonLat, b : LonLat) -> (Double, Double) {
+  let (d, gap) = longitude_arc(a, b)
+  if (a.lon_deg is Some(_) && b.lon_deg is Some(_)) ||
+    d == 0.0 ||
+    gap == 0.0 ||
+    d.abs().min(gap) > 0.01 {
+    return (d, gap)
+  }
+  fn longitude(p : LonLat) -> EdgeValue {
+    match p.lon_deg {
+      Some(x) => edge_value(x % 360.0).times(edge_radians())
+      None => edge_value(p.phase_lon)
+    }
+  }
+  let delta = longitude(b).add(longitude(a).neg())
+  let k = @math.round(delta.hi / @math.PI)
+  let pi : EdgeValue = { hi: @math.PI, lo: 1.2246467991473532e-16, }
+  let r = delta.add(pi.times(edge_value(-k))).hi
+  if k.to_int() % 2 == 0 {
+    (r, @math.PI - r.abs())
+  } else {
+    (if r > 0.0 { r - @math.PI } else { r + @math.PI }, r.abs())
+  }
+}
+
+///|
+fn polygon_latitude(a : LonLat, b : LonLat, sum : Bool) -> Double {
+  let diff = latitude_offset(a, b, sum)
+  if diff == 0.0 || diff.abs() > 0.01 {
+    return diff
+  }
+  match (a.lat_deg, b.lat_deg) {
+    (Some(_), Some(_)) => diff
+    (None, None) => if sum { a.lat + b.lat } else { a.lat - b.lat }
+    _ => {
+      fn radians(p : LonLat) -> EdgeValue {
+        match p.lat_deg {
+          Some(x) => edge_value(x).times(edge_radians())
+          None => edge_value(p.lat)
+        }
+      }
+      radians(a).add(if sum { radians(b) } else { radians(b).neg() }).hi
+    }
+  }
+}
+
+///|
 // Express the cross product in a frame whose meridian bisects the
 // longitude arc. Reversing an edge uses the same frame and negates the
 // normal. Longitude alone cannot distinguish a short edge from a nearly
@@ -23,7 +74,7 @@ fn edge_normal(a : LonLat, b : LonLat) -> Vector raise HealpixError {
     let sign = if lat > 0.0 { 1.0 } else { -1.0 }
     return Vector::new(-sign * @math.sin(lon), sign * @math.cos(lon), 0.0)
   }
-  let (d, opposite) = longitude_arc(a, b)
+  let (d, opposite) = polygon_arc(a, b)
   let mid = a.lon.min(b.lon) + (if a.lon <= b.lon { d } else { -d }) / 2.0
   let (sh, ch) = if d.abs() <= half_pi {
     (@math.sin(d / 2.0), @math.cos(d / 2.0))
@@ -39,9 +90,9 @@ fn edge_normal(a : LonLat, b : LonLat) -> Vector raise HealpixError {
   let sa = @math.sin(a.lat)
   let sb = @math.sin(b.lat)
   let (sum_sin, diff_sin) = if (a.lat < 0.0) == (b.lat < 0.0) {
-    (sa * cb + ca * sb, @math.sin(latitude_offset(a, b, false)))
+    (sa * cb + ca * sb, @math.sin(polygon_latitude(a, b, false)))
   } else {
-    (@math.sin(latitude_offset(a, b, true)), sa * cb - ca * sb)
+    (@math.sin(polygon_latitude(a, b, true)), sa * cb - ca * sb)
   }
   let x = -sh * sum_sin
   let y = ch * diff_sin
@@ -100,13 +151,42 @@ pub fn SphericalPolygon::new(
       raise InvalidData
     }
     winding = sign
-    let inward = if sign > 0 { n } else { { x: -n.x, y: -n.y, z: -n.z, } }
+    let inward = if sign > 0 {
+      n
+    } else {
+      { origin: None, x: -n.x, y: -n.y, z: -n.z, }
+    }
     for v in vs {
       if inward.dot(v) < -1.0e-14 {
         raise InvalidData
       }
     }
     normals.push(inward)
+  }
+  // Every edge has the same nonzero orientation about middle. Its
+  // azimuth therefore advances by strictly less than pi, and a simple
+  // boundary advances by one turn. Near a great circle, checking the
+  // halfspaces with a tolerance alone can admit a second winding.
+  // Cross products give the tangent rays rotated by 90 degrees; avoid
+  // cancellation from subtracting nearly equal projected dot products.
+  fn ray(v : Vector) -> Vector raise HealpixError {
+    Vector::new(
+      middle.y * v.z - middle.z * v.y,
+      middle.z * v.x - middle.x * v.z,
+      middle.x * v.y - middle.y * v.x,
+    )
+  }
+  let mut prev = ray(vs[vs.length() - 1])
+  let mut sweep = 0.0
+  for v in vs {
+    let next = ray(v)
+    sweep += prev.separation(next)
+    prev = next
+  }
+  // The sweep is an integer multiple of 2*pi. Split halfway between
+  // adjacent winding numbers rather than testing exact equality.
+  if sweep < @math.PI || sweep > 3.0 * @math.PI {
+    raise InvalidData
   }
   // The vertex average is an interior direction, but need not be a
   // hemisphere pole (e.g. a long, thin triangle). Inward edge normals have

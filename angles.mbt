@@ -14,9 +14,36 @@ pub struct LonLat {
 }
 
 ///|
-// Coordinate equality and diagnostics are still defined by public radians.
+// A canonical binary64 projection alone is not an identity: a negative
+// input just west of an edge can round onto the edge when wrapped. Use a
+// key per point (not a pairwise epsilon) to keep equality transitive.
+// On the decimal grid also recognize an exact public radian projection.
+fn coord_key(x : Double, source : Double?, lon : Bool) -> (Bool, Double) {
+  match decimal_angle(x, source) {
+    // A negative radian was not read from the canonical accessor. A
+    // signed degree projection alone can actually be the neighbour west
+    // of a grid meridian; require both the signed quarter-turn and
+    // the normalized projection to give exactly the same phase.
+    Some(d) if lon &&
+      source is None &&
+      x < 0.0 &&
+      (
+        x != d / 90.0 * (@math.PI / 2.0) ||
+        !equal_phase(x, deg_to_rad(degree_on_branch(d, false)), @math.PI)
+      ) => (false, x)
+    Some(d) if lon => (true, box_degree_phase(d))
+    Some(d) => (true, d)
+    None => (false, x)
+  }
+}
+
+///|
 pub impl Eq for LonLat with fn equal(a, b) {
-  a.lon == b.lon && a.lat == b.lat
+  a.lon == b.lon &&
+  a.lat == b.lat &&
+  coord_key(a.phase_lon, a.lon_deg, true) ==
+  coord_key(b.phase_lon, b.lon_deg, true) &&
+  coord_key(a.lat, a.lat_deg, false) == coord_key(b.lat, b.lat_deg, false)
 }
 
 ///|
@@ -53,8 +80,29 @@ pub extend LonLat with @debug.Debug::{to_repr}
 
 ///|
 /// Unit Cartesian vector. Construction rejects zero and nonfinite input.
-#derive(Eq, Debug)
 pub struct Vector {
+  // Retain immutable angular input only for direct round trips. atan2(sin,
+  // cos) cannot recover the input unit or the side of a shared edge.
+  priv origin : LonLat?
+  x : Double
+  y : Double
+  z : Double
+}
+
+///|
+pub impl Eq for Vector with fn equal(a, b) {
+  a.x == b.x && a.y == b.y && a.z == b.z
+}
+
+///|
+pub impl @debug.Debug for Vector with fn to_repr(self) {
+  let v : VectorView = { x: self.x, y: self.y, z: self.z, }
+  @debug.Repr::Repr(v)
+}
+
+///|
+#derive(Debug)
+priv struct VectorView {
   x : Double
   y : Double
   z : Double
@@ -149,12 +197,19 @@ pub fn LonLat::degrees(lon : Double, lat : Double) -> LonLat raise HealpixError 
   if !finite(lon) || !finite(lat) || lat.abs() > 90.0 {
     raise InvalidAngle
   }
-  let x = wrap_angle(lon, 360.0)
+  // Reduce an exactly recoverable decimal once, before deriving any
+  // public angle, vector, tree bound or polygon edge. A second binary
+  // remainder on the unreduced input could point outside its own cone.
+  let phase = match degree_units(lon) {
+    Some(n) => principal_phase(n, 180000000000.0) / 1.0e9
+    None => lon
+  }
+  let x = canonical_degrees(phase)
   {
     lon: deg_to_rad(x),
     lat: deg_to_rad(lat),
-    phase_lon: deg_to_rad(lon % 360.0),
-    lon_deg: Some(lon),
+    phase_lon: deg_to_rad(phase % 360.0),
+    lon_deg: Some(phase),
     lat_deg: Some(lat),
     ring_count: 0,
   }
@@ -179,20 +234,28 @@ pub fn LonLat::longitude_degrees(self : LonLat) -> Double {
 }
 
 ///|
+// A degree boundary obtained from a center must denote the very same knot
+// in the public getter, box filters, interpolation and center lookups.
+fn published_latitude(lat : Double, degrees : Double?) -> Double {
+  degrees.unwrap_or(lat * 180.0 / @math.PI)
+}
+
+///|
 pub fn LonLat::latitude_degrees(self : LonLat) -> Double {
-  self.lat_deg.unwrap_or(self.lat * 180.0 / @math.PI)
+  published_latitude(self.lat, self.lat_deg)
 }
 
 ///|
 pub fn LonLat::vector(self : LonLat) -> Vector {
   if self.lat == @math.PI / 2.0 {
-    return { x: 0.0, y: 0.0, z: 1.0, }
+    return { origin: Some(self), x: 0.0, y: 0.0, z: 1.0, }
   }
   if self.lat == -@math.PI / 2.0 {
-    return { x: 0.0, y: 0.0, z: -1.0, }
+    return { origin: Some(self), x: 0.0, y: 0.0, z: -1.0, }
   }
   let c = @math.cos(self.lat)
   {
+    origin: Some(self),
     x: c * @math.cos(self.phase_lon),
     y: c * @math.sin(self.phase_lon),
     z: @math.sin(self.lat),
@@ -216,7 +279,7 @@ pub fn Vector::new(
   let b = y / scale
   let c = z / scale
   let norm = (a * a + b * b + c * c).sqrt()
-  { x: a / norm, y: b / norm, z: c / norm, }
+  { origin: None, x: a / norm, y: b / norm, z: c / norm, }
 }
 
 ///|
@@ -226,6 +289,9 @@ pub fn Vector::components(self : Vector) -> (Double, Double, Double) {
 
 ///|
 pub fn Vector::lonlat(self : Vector) -> LonLat {
+  if self.origin is Some(p) {
+    return p
+  }
   radians_point(
     @math.atan2(self.y, self.x),
     @math.atan2(self.z, @math.hypot(self.x, self.y)),
@@ -251,7 +317,7 @@ fn canonical_degrees(x : Double) -> Double {
   if x >= 0.0 && x < 360.0 {
     x
   } else {
-    wrap_angle(x, 360.0)
+    positive_phase(degree_on_branch(x, false), 360.0)
   }
 }
 
@@ -267,8 +333,8 @@ fn rotated_center(a : LonLat, b : LonLat, turns : Int32) -> Bool {
   let rotated = modulo(phase + turns * (count / 2), 2 * count)
   let degrees = rotated.to_double() * 180.0 / count.to_double()
   match b.lon_deg {
-    Some(x) => canonical_degrees(x) == degrees
-    None => b.lon == deg_to_rad(degrees)
+    Some(x) => equal_phase(x % 360.0, degrees, 180.0)
+    None => equal_phase(b.phase_lon, deg_to_rad(degrees), @math.PI)
   }
 }
 
@@ -393,19 +459,133 @@ fn exact_rotation(a : LonLat, b : LonLat, turns : Int32) -> Bool {
 }
 
 ///|
-// Wrapping two distinct western phases may produce the same public
-// longitude. Compare the unwrapped remainders when on the same branch.
-fn same_meridian(a : LonLat, b : LonLat) -> Bool {
-  if a.lon != b.lon {
-    return false
+// Both inputs are signed remainders. Adding a turn to a negative angle
+// can merge adjacent values, even if only one input needs wrapping.
+// Reduce towards zero instead, identifying the two exact half turns.
+fn equal_phase(a : Double, b : Double, half : Double) -> Bool {
+  let x = principal_phase(a, half)
+  let y = principal_phase(b, half)
+  x == y || (x.abs() == half && y.abs() == half)
+}
+
+///|
+// Reduce multi-turn decimals before rounding the remainder. Below 2^22
+// the scaled magnitude stays below 2^52, with sub-unit spacing.
+fn degree_units(d : Double) -> Double? {
+  if d.abs() < 4194304.0 {
+    let n = @math.round(d * 1.0e9)
+    if n / 1.0e9 == d {
+      return Some(n % 360000000000.0)
+    }
   }
-  if (a.phase_lon < 0.0) != (b.phase_lon < 0.0) {
-    return true
+  None
+}
+
+///|
+// A degree input can be projected directly on either side of the seam.
+// Match the sign of the supplied radian instead of projecting first and
+// then adding 2*pi. Never shift through a turn that loses the low bits of
+// the original degree value (e.g. a tiny negative longitude).
+fn degree_on_branch(d : Double, negative : Bool) -> Double {
+  let step = if negative { -360.0 } else { 360.0 }
+  if degree_units(d) is Some(rem) {
+    let value = if rem == 0.0 || (rem < 0.0) == negative {
+      rem
+    } else {
+      rem + step * 1.0e9
+    }
+    return value / 1.0e9
   }
-  match (a.lon_deg, b.lon_deg) {
-    (Some(u), Some(v)) => u % 360.0 == v % 360.0
-    _ => a.phase_lon == b.phase_lon
+  let u = d % 360.0
+  if u == 0.0 || (u < 0.0) == negative {
+    return u
   }
+  let v = u + step
+  if v - step == u {
+    v
+  } else {
+    u
+  }
+}
+
+///|
+fn mixed_meridian(degrees : Double, radians : Double) -> Bool {
+  let projected = deg_to_rad(degree_on_branch(degrees, radians < 0.0))
+  equal_phase(projected, radians, @math.PI)
+}
+
+///|
+// Give a degree input a single radian image for zero-distance tests.
+// Choosing the sign of the conversion from the *other* argument would
+// connect distinct binary64 radians via an intermediate degree value.
+// Keep the negative branch only when wrapping would lose input bits.
+fn meridian_radians(p : LonLat) -> Double {
+  match p.lon_deg {
+    Some(d) => deg_to_rad(degree_on_branch(d, false))
+    None => p.phase_lon
+  }
+}
+
+///|
+// A rounded radian can have two adjacent degree preimages. Pick just
+// one. Prefer an exact decimal projection, then a published ring center
+// (phase * 180/count), then the inverse conversion. Continued fractions
+// recover the possible ring ratio without searching all 32768 counts.
+// An approximation is never accepted: the projection must match exactly.
+fn longitude_preimage(r : Double) -> Double {
+  if decimal_angle(r, None) is Some(d) {
+    return d
+  }
+  let d = r / (@math.PI / 180.0)
+  if r == 0.0 {
+    return 0.0
+  }
+  let mut x = r.abs() / @math.PI
+  let mut prev = 0.0
+  let mut q = 1.0
+  while q <= 32768.0 {
+    let candidate = @math.round(d / 180.0 * q) * 180.0 / q
+    if deg_to_rad(candidate) == r {
+      return candidate
+    }
+    let frac = x - @math.floor(x)
+    if frac == 0.0 {
+      break
+    }
+    x = 1.0 / frac
+    let next = @math.floor(x) * q + prev
+    prev = q
+    q = next
+  }
+  d
+}
+
+///|
+// Only used on an exact mixed projection tie. Retain the offset of an
+// adjacent degree that rounded onto the same binary64 radian.
+fn meridian_tie(d : Double) -> Double {
+  let phase = degree_on_branch(d, false)
+  let r = deg_to_rad(phase)
+  let positive = r + 2.0 * @math.PI
+  let image = if r < 0.0 && positive - 2.0 * @math.PI == r {
+    positive
+  } else {
+    r
+  }
+  // Compare in the original signed degree domain. Adding 360 can be
+  // reversible in binary and still land on a different decimal meridian:
+  // -127.99000000000001 + 360 rounds to the public value 232.01.
+  let selected = box_degree_phase(longitude_preimage(image))
+  let source = box_degree_phase(d)
+  if source == selected {
+    return 0.0
+  }
+  let diff = selected - source
+  if diff.abs() <= 180.0 {
+    return deg_to_rad(diff)
+  }
+  let residual = phase_residual(source, selected, 360.0)
+  deg_to_rad(if diff > 0.0 { residual } else { -residual })
 }
 
 ///|
@@ -427,19 +607,43 @@ fn nanodegree_delta(a : Double, b : Double) -> Double? {
 }
 
 ///|
+// Recover a decimal only if its projection is bit-identical. This is
+// deliberately not an angular tolerance: a distinct radian stays distinct.
+fn decimal_angle(radians : Double, original : Double?) -> Double? {
+  if original is Some(_) {
+    return original
+  }
+  let d = @math.round(radians / (@math.PI / 180.0) * 1.0e9) / 1.0e9
+  if deg_to_rad(d) == radians {
+    Some(d)
+  } else {
+    None
+  }
+}
+
+///|
 // Return the signed shortest arc AND its distance from a half-turn.
 // Compute the latter independently; subtracting a rounded arc from pi
 // loses the tilt of nearly antipodal edges. There is no angular epsilon.
 fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
-  if same_meridian(a, b) {
-    return (0.0, @math.PI)
-  }
   let (u, v, half, scale) = match (a.lon_deg, b.lon_deg) {
-    (Some(x), Some(y)) => (x % 360.0, y % 360.0, 180.0, @math.PI / 180.0)
-    _ => (a.phase_lon, b.phase_lon, @math.PI, 1.0)
+    // A ring center stores its published positive longitude, while a
+    // degree constructor can retain a signed decimal. Use the same
+    // per-point key as the mixed-unit inverse projection for both.
+    (Some(x), Some(y)) =>
+      (box_degree_phase(x), box_degree_phase(y), 180.0, @math.PI / 180.0)
+    _ => (meridian_radians(a), meridian_radians(b), @math.PI, 1.0)
   }
   let x = principal_phase(u, half)
   let y = principal_phase(v, half)
+  if equal_phase(u, v, half) {
+    let difference = match (a.lon_deg, b.lon_deg) {
+      (Some(d), None) => meridian_tie(d)
+      (None, Some(d)) => -meridian_tie(d)
+      _ => 0.0
+    }
+    return (difference, @math.PI - difference.abs())
+  }
   let turns = @math.round((b.lon - a.lon) / (@math.PI / 2.0)).to_int()
   if turns != 0 && turns.abs() < 4 && exact_rotation(a, b, turns) {
     let reduced = if turns.abs() == 3 { -turns / 3 } else { turns }
@@ -448,9 +652,16 @@ fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
       (2 - reduced.abs()).to_double() * (@math.PI / 2.0),
     )
   }
-  if a.lon_deg is Some(da) &&
-    b.lon_deg is Some(db) &&
-    nanodegree_delta(db, da) is Some(d) {
+  if decimal_angle(a.phase_lon, a.lon_deg) is Some(da) &&
+    decimal_angle(b.phase_lon, b.lon_deg) is Some(db) &&
+    nanodegree_delta(db, da) is Some(d) &&
+    // Decimal reconstruction can explain a nonzero cone boundary, but
+    // cannot establish equality of distinct raw radians. Use a decimal
+    // zero only when both endpoints were supplied in degrees.
+    (
+      d % 360000000000.0 != 0.0 ||
+      (a.lon_deg is Some(_) && b.lon_deg is Some(_))
+    ) {
     // Reduce before conversion to Double degrees for the wrapped branch.
     let units = d % 360000000000.0
     let arc = principal_phase(units, 180000000000.0)
@@ -474,9 +685,51 @@ fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
 }
 
 ///|
+// All supported grids have their latitude knots on the finest grid.
+// A knot, its published degrees and its raw radians must form one class,
+// even if converting those degrees back to radians shifts the last bit.
+fn mixed_latitude(d : Double, r : Double) -> Double {
+  let delta = deg_to_rad(d) - r
+  // This cutoff only skips the inverse ring lookup. It never rounds a
+  // small nonzero distance to zero; matches below are bit-exact.
+  if delta.abs() > 1.0e-14 {
+    return delta
+  }
+  let n = 8192
+  let z = @math.sin(r.abs())
+  let k = if z > 2.0 / 3.0 {
+    6.0.sqrt() * n.to_double() * @math.sin((@math.PI / 2.0 - r.abs()) / 2.0)
+  } else {
+    n.to_double() * (2.0 - 1.5 * z)
+  }
+  let index = @math.round(k).to_int()
+  if index > 0 {
+    // The northern half maps to indices 1..2*n (0 is the pole).
+    let finest = try! Grid::new(n)
+    let knot = (try! finest.ring_info(index)).latitude
+    let lat = if r < 0.0 { -knot } else { knot }
+    let degrees = published_latitude(
+      lat,
+      finest.exact_ring_degrees(index).map(y => if r < 0.0 { -y } else { y }),
+    )
+    if d == degrees {
+      return lat - r
+    }
+    if r == lat {
+      return deg_to_rad(d - degrees)
+    }
+  }
+  if delta == 0.0 {
+    deg_to_rad(d - r / (@math.PI / 180.0))
+  } else {
+    delta
+  }
+}
+
+///|
 fn latitude_offset(a : LonLat, b : LonLat, sum : Bool) -> Double {
   let y = if sum { -b.lat } else { b.lat }
-  match (a.lat_deg, b.lat_deg) {
+  match (decimal_angle(a.lat, a.lat_deg), decimal_angle(b.lat, b.lat_deg)) {
     (Some(x), Some(y)) => {
       let z = if sum { -y } else { y }
       if nanodegree_delta(x, z) is Some(d) {
@@ -485,6 +738,8 @@ fn latitude_offset(a : LonLat, b : LonLat, sum : Bool) -> Double {
         deg_to_rad(x - z)
       }
     }
+    (None, Some(d)) => -mixed_latitude(if sum { -d } else { d }, a.lat)
+    (Some(d), None) => mixed_latitude(d, y)
     _ => a.lat - y
   }
 }
@@ -503,18 +758,28 @@ pub fn LonLat::separation(self : LonLat, other : LonLat) -> Double {
   // exact rather than recomputing their distances via three trig products.
   let half_pi = @math.PI / 2.0
   let lat = latitude_offset(self, other, false).abs()
-  if self.lat.abs() == half_pi ||
-    other.lat.abs() == half_pi ||
-    same_meridian(self, other) {
+  if self.lat.abs() == half_pi || other.lat.abs() == half_pi {
     return lat
   }
   let (arc, opposite) = longitude_arc(self, other)
   let lon = arc.abs()
+  if lon == 0.0 {
+    return lat
+  }
   if self.lat == 0.0 && other.lat == 0.0 {
     return lon
   }
   if opposite == 0.0 {
-    return match (self.lat_deg, other.lat_deg) {
+    return match
+      (
+        decimal_angle(self.lat, self.lat_deg),
+        decimal_angle(other.lat, other.lat_deg),
+      ) {
+      // Stay on the same exact decimal grid as latitude_offset until
+      // after subtracting the absolute sum from a half turn. A rounded
+      // subtraction from 90 degrees can move a source across a closed cone.
+      (Some(y), Some(z)) if nanodegree_delta(y, -z) is Some(d) =>
+        deg_to_rad((180000000000.0 - d.abs()) / 1.0e9)
       // Add polar distances for points in the same cap. For opposite
       // signs the small quantity is the sum of their latitudes instead.
       (Some(y), Some(z)) if (y < 0.0) == (z < 0.0) =>

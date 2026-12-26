@@ -297,7 +297,13 @@ test "a wrapped half turn survives degree reduction and exact radian reconstruct
     let p = SphericalPolygon::new([a, b, c], 3)
     assert_true(p.contains(pole))
     let raw = [a, b, c].map(pt => LonLat::new(pt.longitude(), pt.latitude()))
-    assert_eq(raw, [a, b, c])
+    // x - 90 can be off the decimal grid (e.g. 58.2 - 90). Its
+    // canonical projection round-trips, not necessarily its low bits.
+    assert_eq(raw[2].longitude(), c.longitude())
+    assert_eq(raw[2].latitude(), c.latitude())
+    let exact = LonLat::degrees((i - 900).to_double() / 10.0, 0.0)
+    let copy = LonLat::new(exact.longitude(), exact.latitude())
+    assert_eq([raw[0], raw[1], copy], [a, b, exact])
     assert_true(SphericalPolygon::new(raw, 3).contains(pole))
   }
 }
