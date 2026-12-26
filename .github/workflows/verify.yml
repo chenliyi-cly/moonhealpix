@@ -19,7 +19,7 @@ jobs:
       - name: Install exact locked MoonBit toolchain
         run: |
           curl --fail --silent --show-error --location https://cli.moonbitlang.com/install/unix.sh --output /tmp/install-moon.sh
-          python3 -m unittest discover -s tools -p 'test_check_version.py'
+          python3 -m unittest discover -s tools -p 'test_*.py'
           MOONBIT_VERSION="$(python3 tools/check_version.py --installer-version)"
           bash /tmp/install-moon.sh "$MOONBIT_VERSION"
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"

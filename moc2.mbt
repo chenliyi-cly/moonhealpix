@@ -175,6 +175,35 @@ fn slice_push(
 }
 
 ///|
+/// Both parsers and writers already charge each encoded time and sky range.
+/// A T by S group adds only (T-1)*(S-1) further associations: the first
+/// row and column are accounted for. Check before multiplying (Int32).
+fn MocBudget::associations(
+  b : MocBudget,
+  t : Int32,
+  s : Int32,
+) -> Unit raise HealpixError {
+  if t > 1 && s > 1 {
+    if t - 1 > b.ranges / (s - 1) {
+      raise ResourceLimit
+    }
+    b.take((t - 1) * (s - 1))
+  }
+}
+
+///|
+/// Adjacent entries with the same footprint may be separated by a time gap.
+/// Share the footprint but retain each disjoint interval, in temporal order.
+fn Moc2::group_end(self : Moc2, start : Int32) -> Int32 {
+  let mut end = start + 1
+  while end < self.rows.length() &&
+        self.rows[end].spans == self.rows[start].spans {
+    end += 1
+  }
+  end
+}
+
+///|
 /// Charge the logical Cartesian product before materializing any rows.
 fn slice_group(
   rows : Array[Slice64],
@@ -185,8 +214,8 @@ fn slice_group(
   if times.is_empty() != sky.is_empty() {
     raise InvalidData
   }
+  budget.associations(times.length(), sky.length())
   for t in times {
-    budget.take(sky.length() - 1)
     slice_push(rows, t.lo, t.hi, sky)
   }
 }

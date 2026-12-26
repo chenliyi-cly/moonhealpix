@@ -52,12 +52,21 @@ pub fn Moc2::to_fits(
       raise InvalidData
     }
     for c in axis_cells(self.single(), false, b) {
+      b.take(1)
       words.push((4L << (2 * c.order)) + c.index)
     }
   } else if self.paired() {
-    for row in self.rows {
-      fits_words(words, row.start, row.stop, true, b)
-      for s in row.spans {
+    let mut i = 0
+    while i < self.rows.length() {
+      let end = self.group_end(i)
+      let sky = self.rows[i].spans
+      b.associations(end - i, sky.length())
+      while i < end {
+        let row = self.rows[i]
+        fits_words(words, row.start, row.stop, true, b)
+        i += 1
+      }
+      for s in sky {
         fits_words(words, s.lo, s.hi, false, b)
       }
     }
@@ -142,7 +151,7 @@ fn FitsStream::chars(r : FitsStream, n : Int32) -> String raise HealpixError {
     out.write_char(c.to_char().unwrap())
     r.pos += 1
   }
-  out.to_string().trim().to_owned()
+  out.to_string()
 }
 
 ///|
@@ -164,15 +173,23 @@ fn FitsStream::header(
     if r.data.length() - r.pos < 80 {
       raise InvalidData
     }
-    let key = r.chars(8)
+    // FITS keywords are left-justified. A blank keyword is a commentary
+    // card; blanks inside a nonempty keyword are not padding.
+    let key = r.chars(8).trim_end().to_owned()
+    for c in key {
+      match c {
+        'A'..<='Z' | '0'..<='9' | '-' | '_' => ()
+        _ => raise InvalidData
+      }
+    }
     let card = (r.pos - start - 8) / 80
     if card < required.length() && key != required[card] {
       raise InvalidData
     }
     let assign = r.chars(2)
-    let body = r.chars(70)
+    let body = r.chars(70).trim().to_owned()
     if key == "END" {
-      if assign != "" || body != "" {
+      if assign != "  " || body != "" {
         raise InvalidData
       }
       while r.pos % 2880 != 0 {
@@ -204,10 +221,7 @@ fn FitsStream::header(
       | "TSCAL1"
       | "TZERO1"
       | "TNULL1" => {
-        if assign != "=" ||
-          r.data[r.pos - 72] != 61 ||
-          r.data[r.pos - 71] != 32 ||
-          fields.contains(key) {
+        if assign != "= " || fields.contains(key) {
           raise InvalidData
         }
         let quoted = body.has_prefix("'")
@@ -238,7 +252,8 @@ fn FitsStream::header(
           raise InvalidData
         }
         let from = if quoted { 1 } else { 0 }
-        fields[key] = body[from:end].trim().to_owned()
+        // Only trailing spaces are insignificant inside a quoted value.
+        fields[key] = body[from:end].trim_end().to_owned()
       }
       _ => ()
     }

@@ -160,7 +160,11 @@ pub fn Moc::uniq(
   self : Moc,
   limits : MocLimits,
 ) -> Array[Int32] raise HealpixError {
-  self.cells(limits).map(c => c.uniq())
+  let cells = self.cells(limits)
+  if cells.length() > limits.max_ranges {
+    raise ResourceLimit
+  }
+  cells.map(c => c.uniq())
 }
 
 ///|
@@ -568,7 +572,12 @@ pub fn Moc::to_ascii(
   }
   let mut i = 0
   let mut last_order = -1
+  let mut remaining = limits.max_ranges
   while i < cells.length() {
+    if remaining == 0 {
+      raise ResourceLimit
+    }
+    remaining -= 1
     let c = cells[i]
     if i > 0 {
       w.append(" ")
@@ -611,6 +620,9 @@ pub fn Moc::to_json(
     builder: StringBuilder(),
     size: 0,
     limit: limits.max_chars,
+  }
+  if cells.length() > limits.max_ranges {
+    raise ResourceLimit
   }
   w.append("{")
   let mut i = 0

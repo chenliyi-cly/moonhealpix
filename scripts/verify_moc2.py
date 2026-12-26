@@ -6,6 +6,7 @@ fresh temporary module, checking coverage and both orders on each side.
 import base64
 import io
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,7 +27,19 @@ CASES = [
     (STMOC, 't61/1 s29/0-2 t61/3 s28/0 t60/2 61/6 s29/2 5'),
     (STMOC, 't61/4611686018427387903 s29/3458764513820540927'),
     (STMOC, 't60/1 s27/2 t61/ s29/'),
+    (STMOC, 't61/1 3 5 s29/1 3 t61/7 s29/2'),
+    (STMOC, 't61/1 s29/2 t61/3 s29/2-3'),
 ]
+
+
+# Section 4.3.2: a trailing resolution belongs to a nonempty axis.
+# This checks the writer's space-separated canonical subset independently
+# of mocpy, which also accepts a separate empty metadata pair.
+INDEX = r'[0-9]+(?:-[0-9]+)?'
+GROUP = rf'[0-9]+/{INDEX}(?: {INDEX})*'
+AXIS = rf'{GROUP}(?: {GROUP})*(?: [0-9]+/)?'
+PAIR = rf't{AXIS} s{AXIS}'
+STMOC_ASCII = re.compile(rf'{PAIR}(?: {PAIR})*')
 
 
 def verify(tmp):
@@ -64,18 +77,25 @@ def verify(tmp):
                           f'assert_true(m.equals(@hp.Moc2::from_json({json_input}, l, temporal={temporal})))',
                           'println(m.to_ascii(l))', 'println(m.to_json(l))',
                           f'println(@base64.encode(m.to_fits(l, nuniq={str(uniq).lower()})[:]))', '};'])
-            expected.append((kind, ref, uniq))
+            # Legacy empty trailers and the standard inline depths carry
+            # identical RANGE pairs but mocpy distinguishes the local depths.
+            # Pin the precise expected structure as well as both set differences.
+            expected_text = (STMOC.from_string('t60/1 61/ s27/2 29/')
+                             if text == 't60/1 s27/2 t61/ s29/' else ref)
+            expected.append((kind, ref, uniq, expected_text))
     lines.append('} catch { e => abort("probe failed: \\{e}") } }')
     (cmd / 'main.mbt').write_text('\n'.join(lines), encoding='utf8')
     output = subprocess.check_output(['moon', 'run', 'probe', '--target', 'js', '--deny-warn'],
                                      cwd=tmp, timeout=120, encoding='utf8').splitlines()
     assert len(output) == 3 * len(expected)
-    for i, (kind, ref, uniq) in enumerate(expected):
+    for i, (kind, ref, uniq, expected_text) in enumerate(expected):
         ascii_out, json_out, raw = output[i * 3:i * 3 + 3]
         if kind is TimeMOC:  # mocpy's typed 1-D readers expect an untagged axis.
             assert ascii_out.startswith('t')
             ascii_out = ascii_out[1:]
             json_out = json.dumps(json.loads(json_out)['t'])
+        if kind is STMOC:
+            assert STMOC_ASCII.fullmatch(ascii_out), (i, ascii_out)
         path = tmp / 'exchange.fits'
         path.write_bytes(base64.b64decode(raw, validate=True))
         with fits.open(path) as hdus:
@@ -85,7 +105,11 @@ def verify(tmp):
             assert hdus[1].header["MOCVERS"] == "2.0"
         for label, result in zip(('ascii', 'json'), (kind.from_string(ascii_out), kind.from_string(json_out, format='json'))):
             assert result.max_order == ref.max_order, (i, label, result.max_order, ref.max_order)
-            assert result == ref, (i, label, result.to_string(), ref.to_string())
+            assert result == expected_text, (i, label, result.to_string(), expected_text.to_string())
+            if kind is STMOC:
+                assert result.difference(ref).is_empty() and ref.difference(result).is_empty()
+                table = result.serialize(format='fits')[1]
+                assert table.data.field(0).tolist() == emitted, (i, label, 'FITS range mismatch')
         # STMOC FITS text can preserve an empty local maximum-order marker,
         # which changes mocpy's structural __eq__ despite identical standard
         # flagged RANGE rows and global MOCORD_S/MOCORD_T. Compare the actual

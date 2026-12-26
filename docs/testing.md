@@ -48,6 +48,8 @@ moon test --target js --filter '*regression*' --deny-warn
 
 运行 `moon test moc2_wbtest.mbt --target js`。逐阶检查最大合法值和第一个越界值，另有完整域压缩、空集、元数据、配对、90 个时空点的布尔真值表、跨阶运算、非法字段和预算测试。旧版兼容验证使用 `moonc 0.10.22+124d61d05`、`moon` 和 `moonrun 0.1.20261119`。
 
-在独立环境安装 `mocpy==0.21.0` 和 `astropy==8.0.2`，执行 `python scripts/verify_moc2.py`。13 组双向测试使用 JS 后端，核对空间 NUNIQ/RANGE、时间和时空 RANGE。mocpy 的单轴时间读入器要求去掉 `t` 标签或取 JSON 中的 `t` 值。STMOC 由 FITS 读回时可能补充局部空阶标记，因此同时比较实际列的每个整数、全局阶数、双方文件由同一外部读取器重建的对象。ASCII、JSON 另逐项比较参考对象。
+在独立环境安装 `mocpy==0.21.0` 和 `astropy==8.0.2`，执行 `python scripts/verify_moc2.py`。15 组双向测试使用 JS 后端，核对空间 NUNIQ/RANGE、时间和时空 RANGE。mocpy 的单轴时间读入器要求去掉 `t` 标签或取 JSON 中的 `t` 值。STMOC 由 FITS 读回时可能补充局部空阶标记，因此同时比较实际列的每个整数、全局阶数、双方文件由同一外部读取器重建的对象。ASCII、JSON 另逐项比较参考对象，非空时空 ASCII 还须符合成对非空轴的语法。
+
+`moc_exchange_wbtest.mbt` 检查 25000 至 49999 次间隔观测的三格式往返、阶数保留、区间与单元预算边界及旧版空标记兼容性。
 
 FITS 回归包括 `BITPIX` 的正号和前导零、`TFORM1` 的单元素重复计数、恒等缩放的小数及指数写法。`verify_moc2.py` 在每组外部样本上同时检查省略默认值、由 Astropy 显式写入 `TSCAL1=1.0` 与 `TZERO1=0.0` 两种形式。非恒等变换即使经浮点舍入后等于默认值，也必须拒绝。

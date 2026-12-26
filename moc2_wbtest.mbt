@@ -83,7 +83,10 @@ test "MOC 2.0 ASCII grouping and Appendix F alternatives" {
     l,
   )
   assert_true(n.equals(m))
-  assert_eq(n.to_ascii(l), "t61/0 s29/1 t60/1 s29/1 t61/ s29/")
+  assert_true(
+    n.equals(Moc2::from_ascii("t61/0 s29/1 t60/1 s29/1 t61/ s29/", l)),
+  )
+  assert_eq(n.to_ascii(l), "t60/1 61/0 s29/1")
   assert_eq(
     Moc2::from_json("{\"61\":[9007199254740993]}", l, temporal=true).to_ascii(l),
     "t61/9007199254740993",

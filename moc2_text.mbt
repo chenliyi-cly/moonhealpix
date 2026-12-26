@@ -304,7 +304,7 @@ fn MocWriter::axis(
   order : Int32,
   json : Bool,
   b : MocBudget,
-) -> Unit raise HealpixError {
+) -> Int32 raise HealpixError {
   let cells = axis_cells(spans, time, b)
   if json {
     w.append("{")
@@ -312,6 +312,8 @@ fn MocWriter::axis(
   let mut i = 0
   let mut last = -1
   while i < cells.length() {
+    // One JSON index or one inclusive ASCII range on re-entry.
+    b.take(1)
     let c = cells[i]
     if c.order != last {
       if i > 0 {
@@ -349,6 +351,7 @@ fn MocWriter::axis(
   if json {
     w.append("}")
   }
+  last
 }
 
 ///|
@@ -368,7 +371,7 @@ fn Moc2::text(
     if time {
       w.append(if json { "{\"t\":" } else { "t" })
     }
-    w.axis(self.single(), time, self.so.max(self.time), json, b)
+    w.axis(self.single(), time, self.so.max(self.time), json, b) |> ignore
     if time && json {
       w.append("}")
     }
@@ -376,36 +379,40 @@ fn Moc2::text(
     if json {
       w.append("[")
     }
-    for i = 0; i <= self.rows.length(); i = i + 1 {
+    let mut i = 0
+    let mut deepest_t = -1
+    let mut deepest_s = -1
+    // In a nonempty STMOC, append missing depth markers to actual axes
+    // (MOC 2.0 section 4.3.2). Only an empty map needs the empty pair.
+    while true {
       if i > 0 {
         w.append(if json { "," } else { " " })
       }
-      let trailer = i == self.rows.length()
-      let times : Array[Span64] = if trailer {
+      let times : Array[Span64] = []
+      let sky = if self.rows.is_empty() {
         []
       } else {
-        [{ lo: self.rows[i].start, hi: self.rows[i].stop, }]
+        let spans = self.rows[i].spans
+        let end = self.group_end(i)
+        b.associations(end - i, spans.length())
+        while i < end {
+          times.push({ lo: self.rows[i].start, hi: self.rows[i].stop, })
+          i += 1
+        }
+        spans
       }
+      let last = i == self.rows.length()
+      let to = if last && deepest_t < self.time { self.time } else { -1 }
+      let so = if last && deepest_s < self.so { self.so } else { -1 }
       w.append(if json { "{\"t\":" } else { "t" })
-      w.axis(times, true, if trailer { self.time } else { -1 }, json, b)
+      deepest_t = deepest_t.max(w.axis(times, true, to, json, b))
       w.append(if json { ",\"s\":" } else { " s" })
-      w.axis(
-        if trailer {
-          []
-        } else {
-          self.rows[i].spans
-        },
-        false,
-        if trailer {
-          self.so
-        } else {
-          -1
-        },
-        json,
-        b,
-      )
+      deepest_s = deepest_s.max(w.axis(sky, false, so, json, b))
       if json {
         w.append("}")
+      }
+      if last {
+        break
       }
     }
     if json {
