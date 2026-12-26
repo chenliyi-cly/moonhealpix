@@ -248,15 +248,16 @@ test "FITS required card layout, string types and declared vs stored depth" {
 }
 
 ///|
-/// Replace or insert one header card of a spatial MOC written by to_fits.
+/// Replace a card, or append at END. Slots are relative to the extension;
+/// a negative slot selects the corresponding primary header card.
 fn moc2_card(data : Bytes, slot : Int32, key : String, value : String) -> Bytes {
   let buf = data.to_array()
   let cards = []
   fits_card(cards, key, value)
-  if slot == 15 {
+  let offset = if slot < 0 { -80 * slot } else { 2880 + 80 * slot }
+  if data[offset:offset + 8].to_owned() == b"END     " {
     fits_card(cards, "END", "")
   }
-  let offset = if slot < 0 { 80 } else { 2880 + 80 * slot }
   for i, byte in cards {
     buf[offset + i] = byte
   }
@@ -315,5 +316,201 @@ test "FITS integer header values and scalar column repeat counts" {
   }
   for value in ["'0K'", "'02K'", "'01'", "'K1'", "'1D'", "'01K1'", "''"] {
     moc2_reject(() => Moc2::from_fits(moc2_card(data, 8, "TFORM1", value), l))
+  }
+}
+
+///|
+test "FITS TDIM1 cannot turn undefined fill into RANGE endpoints" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  let a = moc2_card(raw, 15, "TDIM1", "'(0)     '")
+  let b = a.to_array()
+  // Change only the unused words, from [4, 5) to [7, 8).
+  b[5767] = 7
+  b[5775] = 8
+  for data in [a, Bytes::from_array(b)] {
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+}
+
+///|
+test "FITS TDIM1 accepts any singleton shape for scalar J and K columns" {
+  let l = MocLimits::default()
+  for
+    (text, uniq, slot) in [
+      ("29/4", false, 15),
+      ("12/555", true, 15),
+      ("29/9007199254740993", true, 15),
+      ("t61/11", false, 15),
+      ("t61/1 s29/4", false, 17),
+      ("29/", false, 15),
+    ] {
+    let m = Moc2::from_ascii(text, l)
+    let raw = m.to_fits(l, nuniq=uniq)
+    for shape in ["'(1)     '", "'(1,1)'", "'( 01 , 1, 001 ) ' / one element"] {
+      let data = moc2_card(raw, slot, "TDIM1", shape)
+      assert_true(Moc2::from_fits(data, l).equals(m))
+    }
+  }
+}
+
+///|
+test "FITS TDIM1 must describe exactly one element even in an empty table" {
+  let l = MocLimits::default()
+  for
+    (text, uniq, slot) in [
+      ("12/555", true, 15),
+      ("29/4", false, 15),
+      ("t61/11", false, 15),
+      ("t61/1 s29/4", false, 17),
+      ("29/", false, 15),
+    ] {
+    let raw = Moc2::from_ascii(text, l).to_fits(l, nuniq=uniq)
+    for shape in ["'(0)'", "'(1,0)'", "'(2)'", "'(1,2)'", "'(4294967297,1)'"] {
+      let data = moc2_card(raw, slot, "TDIM1", shape)
+      moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+    }
+  }
+}
+
+///|
+test "FITS TDIM1 requires one well-formed string card" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  for
+    shape in [
+      "1", "(1)", "''", "'1'", "'()'", "'(1'", "'(1,)'", "'(,1)'", "'(1,,1)'", "'(1 1)'",
+      "'(1.0)'", "'(-1)'", "'(1)x'", "'(1)' x",
+    ] {
+    let data = moc2_card(raw, 15, "TDIM1", shape)
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+  let once = moc2_card(raw, 15, "TDIM1", "'(1)'")
+  let twice = moc2_card(once, 16, "TDIM1", "'(1)'")
+  moc_expect_error(InvalidData, () => Moc2::from_fits(twice, l) |> ignore)
+}
+
+///|
+test "FITS null primary has neither indexed axes nor table counts" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  for
+    key in [
+      "NAXIS1", "NAXIS2", "NAXIS3", "NAXIS999", "PCOUNT", "GCOUNT", "TFIELDS",
+    ] {
+    let data = moc2_card(raw, -4, key, "7")
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+}
+
+///|
+test "FITS BINTABLE has only axes 1 and 2 and no heap" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  for
+    (key, value) in [
+      ("NAXIS3", "2"),
+      ("NAXIS0", "2"),
+      ("NAXIS01", "8"),
+      ("NAXIS999", "2"),
+      ("THEAP", "16"),
+    ] {
+    let data = moc2_card(raw, 15, key, value)
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+}
+
+///|
+test "FITS column descriptors must name the single declared field" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  for
+    (key, value) in [
+      ("TFORM2", "'1K      '"),
+      ("TFORM0", "'1K'"),
+      ("TFORM01", "'1K'"),
+      ("TFORM999", "'1K'"),
+      ("TDIM2", "'(1)'"),
+      ("TDIM01", "'(0)'"),
+      ("TSCAL01", "2"),
+      ("TSCAL2", "1"),
+      ("TZERO2", "0"),
+      ("TNULL2", "0"),
+      ("TTYPE2", "'INDEX'"),
+      ("TUNIT2", "'s'"),
+      ("TDISP2", "'I20'"),
+    ] {
+    let data = moc2_card(raw, 15, key, value)
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+}
+
+///|
+test "FITS structural counts must agree with the two scalar RANGE rows" {
+  let l = MocLimits::default()
+  let raw = Moc2::from_ascii("29/4", l).to_fits(l)
+  for
+    (slot, key, count) in [
+      (-2, "NAXIS", 0),
+      (2, "NAXIS", 2),
+      (3, "NAXIS1", 8),
+      (4, "NAXIS2", 2),
+      (5, "PCOUNT", 0),
+      (6, "GCOUNT", 1),
+      (7, "TFIELDS", 1),
+    ] {
+    for n in [count - 1, count + 1] {
+      let data = moc2_card(raw, slot, key, n.to_string())
+      moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+    }
+  }
+}
+
+///|
+test "FITS legal count spellings, first-column descriptors and unrelated metadata survive" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("29/4", l)
+  let mut data = m.to_fits(l)
+  for
+    (slot, key, value) in [
+      (-2, "NAXIS", "+00"),
+      (2, "NAXIS", "02"),
+      (3, "NAXIS1", "+008"),
+      (4, "NAXIS2", "02"),
+      (5, "PCOUNT", "00"),
+      (6, "GCOUNT", "+1"),
+      (7, "TFIELDS", "01"),
+      (8, "TFORM1", "'01K'"),
+      (15, "TDIM1", "'(1,1)'"),
+      (16, "TUNIT1", "'ct      '"),
+      (17, "TDISP1", "'I20'"),
+      (18, "NAXIS3A", "2"),
+      (19, "TFORMAT", "'custom'"),
+      (20, "TDIMSYS", "'custom'"),
+      (21, "ORIGIN2", "'other'"),
+    ] {
+    data = moc2_card(data, slot, key, value)
+  }
+  assert_true(Moc2::from_fits(data, l).equals(m))
+}
+
+///|
+test "STMOC orders time before space, including a footprint that recurs after a gap" {
+  let l = MocLimits::default()
+  // IVOA MOC 2.0 section 5 requires increasing temporal order. The
+  // repeated footprint must not move time 5 ahead of the slice at 3.
+  moc2_reject(() => Moc2::from_ascii("t61/1 5 s29/1 t61/3 s29/2", l))
+  let m = Moc2::from_ascii("t61/1 s29/1 t61/3 s29/2 t61/5 s29/1", l)
+  for
+    n in [
+      Moc2::from_ascii(m.to_ascii(l), l),
+      Moc2::from_json(m.to_json(l), l),
+      Moc2::from_fits(m.to_fits(l), l),
+    ] {
+    assert_true(n.equals(m))
+    for t in 0..<7 {
+      assert_eq(n.contains(Some(1L), Some(t.to_int64())), t == 1 || t == 5)
+      assert_eq(n.contains(Some(2L), Some(t.to_int64())), t == 3)
+    }
   }
 }

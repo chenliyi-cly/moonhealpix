@@ -244,3 +244,156 @@ test "vertices in opposite polar caps give the same region in both windings" {
     }
   }
 }
+
+///|
+test "rotated meridian arcs contain their pole and select the correct hemisphere" {
+  for i in 0..<180 {
+    let x = i.to_double()
+    let a = LonLat::degrees(x, 0.0)
+    for sign in [-1.0, 1.0] {
+      let pole = LonLat::degrees(0.0, sign * 90.0)
+      let b = LonLat::degrees(x + 180.0, sign * 6.0e-11)
+      let c = LonLat::degrees(x - 90.0, 0.0)
+      let inside = LonLat::degrees(x - 90.0, sign * 89.9999)
+      let outside = LonLat::degrees(x + 90.0, sign * 89.9999)
+      for vertices in [[a, b, c], [c, b, a], [a, pole, b, c]] {
+        let poly = SphericalPolygon::new(vertices, 4)
+        assert_true(poly.contains(pole))
+        assert_true(poly.contains(inside))
+        assert_false(poly.contains(outside))
+      }
+    }
+  }
+}
+
+///|
+test "subdividing a rotated meridian at the pole preserves selection and cover" {
+  let g = Grid::new(64)
+  let a = LonLat::degrees(1.0, 0.0)
+  let b = LonLat::degrees(181.0, 1.0)
+  let c = LonLat::degrees(271.0, 0.0)
+  let pole = LonLat::degrees(0.0, 90.0)
+  let plain = SphericalPolygon::new([a, b, c], 3)
+  let split = SphericalPolygon::new([a, pole, b, c], 4)
+  let found = g.query_polygon(plain, g.npix(), 100000)
+  let expected = g.query_polygon(split, g.npix(), 100000)
+  for p in [2991, 11183] {
+    assert_true(found.contains(p))
+  }
+  assert_eq(found.ranges(), expected.ranges())
+  let cover = g.cover_polygon(plain, 0, g.npix(), 100000)
+  assert_eq(expected.difference(cover.pixels()).count(), 0)
+  assert_eq(cover.interior().difference(expected).count(), 0)
+}
+
+///|
+test "a wrapped half turn survives degree reduction and exact radian reconstruction" {
+  let pole = LonLat::degrees(0.0, 90.0)
+  for i in 0..<3600 {
+    let x = i.to_double() / 10.0
+    let a = LonLat::degrees(x, 0.0)
+    let b = LonLat::degrees((i + 1800).to_double() / 10.0, 1.0e-9)
+    let c = LonLat::degrees(x - 90.0, 0.0)
+    let p = SphericalPolygon::new([a, b, c], 3)
+    assert_true(p.contains(pole))
+    let raw = [a, b, c].map(pt => LonLat::new(pt.longitude(), pt.latitude()))
+    assert_eq(raw, [a, b, c])
+    assert_true(SphericalPolygon::new(raw, 3).contains(pole))
+  }
+}
+
+///|
+test "an actual near antipodal tilt keeps its sign and is not a meridian" {
+  let pole = LonLat::degrees(0.0, 90.0)
+  let a = LonLat::degrees(1.0, 0.0)
+  let c = LonLat::degrees(271.0, 0.0)
+  let x = 181.0.reinterpret_as_int64()
+  for delta in [-1L, 1L] {
+    let b = LonLat::degrees((x + delta).reinterpret_as_double(), 1.0e-10)
+    // (a cross b).z has the sign of sin(lonB - lonA). The western
+    // witness c lies on the positive side of this oriented edge.
+    for vs in [[a, b, c], [c, b, a]] {
+      let poly = SphericalPolygon::new(vs, 3)
+      assert_eq(poly.contains(pole), delta < 0L)
+    }
+  }
+}
+
+///|
+test "near antipodal tilt survives a change at the smaller longitude" {
+  let pole = LonLat::degrees(0.0, 90.0)
+  let b = LonLat::degrees(181.0, 1.0e-10)
+  let c = LonLat::degrees(271.0, 0.0)
+  for k in [-1L, 1L] {
+    let a = LonLat::degrees(
+      (1.0.reinterpret_as_int64() + k).reinterpret_as_double(),
+      0.0,
+    )
+    for vs in [[a, b, c], [c, b, a]] {
+      assert_eq(SphericalPolygon::new(vs, 3).contains(pole), k > 0L)
+    }
+  }
+}
+
+///|
+test "near antipodal signed meridians classify both hemispheres without seam loss" {
+  // The limiting latitude at longitude -90 is atan(tan(6e-11 deg) /
+  // sin(1e-12 deg)) = 89.0451587461... degrees. Compare points on both
+  // sides of that latitude, then mirror the geometry and reverse winding.
+  let g = Grid::new(8192)
+  for sign in [-1.0, 1.0] {
+    for side in [-1.0, 1.0] {
+      let a = LonLat::degrees(side * 1.0e-12, 0.0)
+      let b = LonLat::degrees(180.0, sign * 6.0e-11)
+      let c = LonLat::degrees(side * 90.0, 0.0)
+      let yes = LonLat::degrees(side * 90.0, sign * 89.042)
+      let no = LonLat::degrees(side * 90.0, sign * 89.049)
+      let pixel = g.index(yes, Nested)
+      for vertices in [[a, b, c], [c, b, a]] {
+        let poly = SphericalPolygon::new(vertices, 3)
+        assert_true(poly.contains(yes))
+        assert_false(poly.contains(no))
+        assert_true(poly.contains(g.nested_center(pixel)))
+      }
+    }
+  }
+}
+
+///|
+test "high resolution polygon coverage keeps a west-of-zero interior center" {
+  let g = Grid::new(8192)
+  let poly = SphericalPolygon::new(
+    [
+      LonLat::degrees(-1.0e-12, 0.0),
+      LonLat::degrees(180.0, 6.0e-11),
+      LonLat::degrees(-90.0, 0.0),
+    ],
+    3,
+  )
+  let p = 268418026
+  assert_eq(g.index(LonLat::degrees(-90.0, 89.042), Nested), p)
+  assert_true(g.query_polygon(poly, g.npix(), 10000000).contains(p))
+  assert_true(g.cover_polygon(poly, 0, g.npix(), 10000000).pixels().contains(p))
+}
+
+///|
+test "east and west mirrors of a near-polar triangle have equal area in pixels" {
+  let g = Grid::new(256)
+  let counts = []
+  for s in [-1.0, 1.0] {
+    let poly = SphericalPolygon::new(
+      [
+        LonLat::degrees(s * 3.0e-10, 0.0),
+        LonLat::degrees(180.0, 2.0e-10),
+        LonLat::degrees(s * 90.0, 0.0),
+      ],
+      3,
+    )
+    let pixels = g.query_polygon(poly, g.npix(), 1000000)
+    if s < 0.0 {
+      assert_true(pixels.contains(g.ring_to_nested(175360)))
+    }
+    counts.push(pixels.count())
+  }
+  assert_eq(counts[0], counts[1])
+}

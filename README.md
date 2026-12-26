@@ -1,6 +1,6 @@
 # MoonHEALPix
 
-MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.4** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
+MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.5** 版本提供 RING / NESTED 索引、标准八邻域、双线性插值、层级单元与区间集合、球面区域查询、保守像素覆盖、IVOA MOC 2.0 时空覆盖、稀疏目录树和可缺失标量地图，适用于天球目录检索、观测分箱及球面模拟数据处理。
 
 - 模块：`chenliyi-cly/moonhealpix`；许可证：BSD-3-Clause。
 - 已验证工具链：`moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`，精确版本记录在 [`tools/moonbit-toolchain.json`](tools/moonbit-toolchain.json)；模块默认目标为 `wasm-gc`。
@@ -13,7 +13,7 @@ MoonHEALPix 是用 MoonBit 实现的 HEALPix 球面像素库。**0.4.4** 版本�
 在使用方的 MoonBit 模块目录中添加固定版本依赖：
 
 ```sh
-moon add chenliyi-cly/moonhealpix@0.4.4
+moon add chenliyi-cly/moonhealpix@0.4.5
 ```
 
 开发和验证本项目时，从源码根目录运行以下命令。示例参数是包目录，不是单个源文件。
@@ -216,7 +216,7 @@ assert a == b and a.to_string() == "61/100"
 
 ## 验证、资源与支持边界
 
-0.4.4 在 JS、Wasm、Wasm-GC 各通过 863 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 15 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
+0.4.5 在 JS、Wasm、Wasm-GC 各通过 903 项测试和五个示例。独立验证涵盖 astropy-healpix 的编号、邻域及插值，spherical-geometry 的多边形判定，以及 mocpy 和 Astropy 的 15 组双向覆盖交换。复现方式见[测试说明](docs/testing.md)，来源与许可见[第三方说明](THIRD_PARTY.md)。
 
 [持续集成工作流](https://github.com/chenliyi-cly/moonhealpix/blob/main/.github/workflows/verify.yml) 从 `tools/moonbit-toolchain.json` 读取版本，并通过官方安装脚本显式安装对应的编译器归档，随后严格核对 `moonc 1.0.0-rc3+59b6157b9`、`moon 0.1.20261218`、`moonrun 0.1.20261218`；不使用浮动的 `latest` 通道。工作流配置 `wasm-gc`、`wasm`、`js`、`native` 四个目标，执行接口与格式检查、严格检查、构建、测试及五个示例。MoonCakes 的 `build_status` 不公开服务端构建器版本，不能据此证明其实际工具链与本锁文件一致。
 

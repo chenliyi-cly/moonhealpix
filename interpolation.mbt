@@ -55,36 +55,124 @@ fn interpolation_anchor(
 }
 
 ///|
-fn interpolation_near_longitude(lon : Double, reference : Double) -> Double {
-  if reference - lon > @math.PI {
-    lon + 2.0 * @math.PI
-  } else if lon - reference > @math.PI {
-    lon - 2.0 * @math.PI
-  } else {
-    lon
+// Compare in the input unit: adjacent degree values can round to identical
+// radians. In the equatorial belt sin(lat) = 2(2n - r)/(3n), so the knots
+// with sine +/-1/2 are exactly +/-30 degrees, not a rounded asin round trip.
+fn interpolation_latitude_delta(
+  grid : Grid,
+  point : LonLat,
+  ring : RingInfo,
+) -> Double {
+  match point.lat_deg {
+    None => point.lat - ring.latitude
+    Some(lat) => {
+      let degrees = grid
+        .exact_ring_degrees(ring.number)
+        .unwrap_or(ring.latitude * 180.0 / @math.PI)
+      lat - degrees
+    }
   }
 }
 
 ///|
-/// Pair on a latitude ring, starting at `pixel` and extending toward `lon`.
+fn interpolation_longitude_delta(
+  point : LonLat,
+  ring : RingInfo,
+  position : Int32,
+) -> Double {
+  let (x, period) = match point.lon_deg {
+    None => (point.phase_lon, 2.0 * @math.PI)
+    Some(lon) => (lon % 360.0, 360.0)
+  }
+  fn knot(i : Int32) -> Double {
+    match point.lon_deg {
+      Some(_) => ring.center_degrees(i)
+      None => ring.center_longitude(i)
+    }
+  }
+  // Shift the integer phase, not the rounded longitude. A western knot
+  // just below a full turn then has the same precision as its eastern twin.
+  let center = knot(position)
+  let delta = if x - center < -period / 2.0 {
+    x - knot(position - ring.count)
+  } else {
+    x - center
+  }
+  if delta > period / 2.0 {
+    x - period - center
+  } else if delta < -period / 2.0 {
+    // A negative degree remainder can itself be nearly a full turn west.
+    x + period - knot(position - ring.count)
+  } else {
+    delta
+  }
+}
+
+///|
+fn interpolation_same_side(a : Double, b : Double) -> Bool {
+  (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0)
+}
+
+///|
+// Each coefficient uses distances to the opposite endpoints, never
+// 1 - (almost 1). Multiply by the smaller distance last: rounding a
+// subnormal row weight before splitting it can erase both corners.
+fn interpolation_weight(
+  x : Double,
+  width : Double,
+  y : Double,
+  height : Double,
+) -> Double {
+  if x == width {
+    y / height
+  } else if y == height {
+    x / width
+  } else if x < y {
+    x * (y / height / width)
+  } else {
+    y * (x / width / height)
+  }
+}
+
+///|
 fn interpolation_ring_pair(
   ring : RingInfo,
   pixel : Int32,
-  lon : Double,
-) -> (Int32, Double) {
+  point : LonLat,
+  y : Double,
+  height : Double,
+) -> (Int32, Int32, Double, Double) {
   let position = pixel - ring.start
-  let center = interpolation_near_longitude(
-    ring.center_longitude(position),
-    lon,
-  )
-  let direction = if lon < center { -1 } else { 1 }
-  let next = ring.start + modulo(position + direction, ring.count)
-  let fraction = clamp(
-    (lon - center) / (direction.to_double() * ring.longitude_step()),
-    0.0,
-    1.0,
-  )
-  (next, fraction)
+  let a = interpolation_longitude_delta(point, ring, position)
+  let direction = if a < 0.0 { -1 } else { 1 }
+  let next = modulo(position + direction, ring.count)
+  let b = interpolation_longitude_delta(point, ring, next)
+  // A rounded projection at a vertex can start one pixel too far away.
+  if interpolation_same_side(a, b) {
+    return interpolation_ring_pair(ring, ring.start + next, point, y, height)
+  }
+  let width = a.abs() + b.abs()
+  let w0 = interpolation_weight(b.abs(), width, y, height)
+  let w1 = interpolation_weight(a.abs(), width, y, height)
+  (pixel, ring.start + next, w0, w1)
+}
+
+///|
+fn interpolation_ring_pixel(
+  grid : Grid,
+  ring : RingInfo,
+  point : LonLat,
+) -> Int32 {
+  // Match astropy's choice of initial pixel on the second ring.
+  let offset = if ring.count == 4 * grid.nside && (ring.number & 1) == 1 {
+    0.5
+  } else {
+    0.0
+  }
+  let position = @math.floor(point.lon / ring.longitude_step() + offset)
+    .to_int()
+    .min(ring.count - 1)
+  ring.start + position
 }
 
 ///|
@@ -101,46 +189,49 @@ pub fn Grid::bilinear_interpolation_weights(
   point : LonLat,
   ordering : Ordering,
 ) -> (Array[Int32], Array[Double]) raise HealpixError {
-  let first = interpolation_anchor(self, point)
-  let ring = self.pixel_ring(first)
-  let lat = ring.latitude
-  let (second, x) = interpolation_ring_pair(ring, first, point.lon)
-  let adjacent = ring.number + (if point.lat > lat { -1 } else { 1 })
-  let (third, fourth, weights) = if adjacent > 0 && adjacent < 4 * self.nside {
-    let next_ring = self.ring_info(adjacent)
-    // Match astropy's choice of initial pixel on the second ring. Either
-    // member of the bracketing pair is valid; weights travel with indices.
-    let offset = if next_ring.count == 4 * self.nside && (adjacent & 1) == 1 {
-      0.5
-    } else {
-      0.0
+  let mut anchor = interpolation_anchor(self, point)
+  let mut ring = self.pixel_ring(anchor)
+  let mut delta = interpolation_latitude_delta(self, point, ring)
+  let step = if delta > 0.0 { -1 } else { 1 }
+  let mut adjacent : (RingInfo, Double)? = None
+  // Keep the projected anchor for ties, but never extrapolate from two
+  // rings on the same side of the query. In particular a tiny latitude
+  // can disappear in the projection's equatorial offset.
+  while ring.number + step >= 1 && ring.number + step <= self.ring_count() {
+    let other = self.ring_info(ring.number + step)
+    let d = interpolation_latitude_delta(self, point, other)
+    if !interpolation_same_side(delta, d) {
+      adjacent = Some((other, d))
+      break
     }
-    let position = @math.floor(point.lon / next_ring.longitude_step() + offset)
-      .to_int()
-      .min(next_ring.count - 1)
-    let third = next_ring.start + position
-    let (fourth, next_x) = interpolation_ring_pair(next_ring, third, point.lon)
-    let y = clamp((point.lat - lat) / (next_ring.latitude - lat), 0.0, 1.0)
-    (
-      third,
-      fourth,
-      [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - next_x) * y, next_x * y],
+    ring = other
+    delta = d
+    anchor = interpolation_ring_pixel(self, ring, point)
+  }
+  let y0 = match adjacent {
+    Some((_, d)) => d.abs()
+    None =>
+      match point.lat_deg {
+        Some(lat) => 90.0 - lat.abs()
+        None => @math.PI / 2.0 - point.lat.abs()
+      }
+  }
+  let y1 = delta.abs()
+  let height = y0 + y1
+  let (first, second, w0, w1) = interpolation_ring_pair(
+    ring, anchor, point, y0, height,
+  )
+  let (third, fourth, weights) = if adjacent is Some((other, _)) {
+    let pixel = interpolation_ring_pixel(self, other, point)
+    let (third, fourth, w2, w3) = interpolation_ring_pair(
+      other, pixel, point, y1, height,
     )
+    (third, fourth, [w0, w1, w2, w3])
   } else {
-    let pole = if adjacent == 0 { @math.PI / 2.0 } else { -@math.PI / 2.0 }
-    let y = clamp((point.lat - lat) / (pole - lat), 0.0, 1.0)
+    let mean = 0.25 * (y1 / height)
     let third = ring.start + modulo(first - ring.start + 2, 4)
     let fourth = ring.start + modulo(second - ring.start + 2, 4)
-    (
-      third,
-      fourth,
-      [
-        (1.0 - x) * (1.0 - y) + 0.25 * y,
-        x * (1.0 - y) + 0.25 * y,
-        0.25 * y,
-        0.25 * y,
-      ],
-    )
+    (third, fourth, [w0 + mean, w1 + mean, mean, mean])
   }
   let pixels = [first, second, third, fourth]
   if ordering == Nested {

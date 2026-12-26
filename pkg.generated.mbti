@@ -145,10 +145,10 @@ pub fn Grid::to_repr(Self) -> @debug.Repr
 pub fn Grid::validate_pixel(Self, Int32) -> Unit raise HealpixError
 pub fn Grid::vector_to_nested(Self, Vector) -> Int32 raise HealpixError
 
-#derive(Eq, @debug.Debug)
 pub struct LonLat {
   lon : Double
   lat : Double
+  // private fields
 }
 pub fn LonLat::degrees(Double, Double) -> Self raise HealpixError
 pub fn LonLat::equal(Self, Self) -> Bool
@@ -161,6 +161,8 @@ pub fn LonLat::not_equal(Self, Self) -> Bool
 pub fn LonLat::separation(Self, Self) -> Double
 pub fn LonLat::to_repr(Self) -> @debug.Repr
 pub fn LonLat::vector(Self) -> Vector
+pub impl Eq for LonLat
+pub impl @debug.Debug for LonLat
 
 pub struct LonLatBox {
   west : Double

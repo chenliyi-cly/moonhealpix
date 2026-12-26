@@ -20,11 +20,17 @@ fn projection_floor(x : Double, offset : Double) -> Int32 {
 // to exactly the same phase. Compare in the input unit against the same
 // half-steps used by face_lonlat. Use the finest grid for every level so
 // a point keeps the same side when the resolution changes.
-fn grid_phase(lon : Double) -> Double {
-  let phase = lon * (2.0 / @math.PI)
+fn grid_phase(point : LonLat) -> Double {
+  // Do not compare a degree input through a separately rounded radian
+  // projection: at 247.5 degrees that moves even an exact vertex east.
+  let (lon, quadrant) = match point.lon_deg {
+    Some(x) => (canonical_degrees(x), 90.0)
+    None => (point.lon, @math.PI / 2.0)
+  }
+  let phase = lon / quadrant
   let steps = 2.0 * 8192.0
   let nearest = @math.round(phase * steps) / steps
-  let edge = nearest * (@math.PI / 2.0)
+  let edge = nearest * quadrant
   if lon == edge {
     nearest
   } else if phase == nearest {
@@ -39,9 +45,23 @@ fn grid_phase(lon : Double) -> Double {
 // Decide edge ownership once for both orderings. Keep longitude local to
 // its quadrant so adding a large phase cannot erase a small edge offset.
 fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
-  let z = @math.sin(point.lat)
+  // A latitude whose sine is exactly 1/2 places the projected point
+  // on an integer vertex. sin(round(pi/6)) can land one ulp below it.
+  let half_sine = match point.lat_deg {
+    Some(y) => y.abs() == 30.0
+    None => point.lat.abs() == deg_to_rad(30.0)
+  }
+  let z = if half_sine {
+    if point.lat < 0.0 {
+      -0.5
+    } else {
+      0.5
+    }
+  } else {
+    @math.sin(point.lat)
+  }
   let za = z.abs()
-  let tt = grid_phase(point.lon)
+  let tt = grid_phase(point)
   let sector = @math.floor(tt).to_int().min(3)
   let tp = tt - sector.to_double()
   let n = self.nside
@@ -141,12 +161,12 @@ fn face_lonlat(
     } else {
       wrap_longitude(lon)
     }
-    return { lon: inside, lat: polar_latitude(r, n, north), }
+    return radians_point(inside, polar_latitude(r, n, north))
   }
   let height = (2 - face_row(face)).to_double() * n + x + y + (dx + dy)
   let phase = face_phase(face).to_double() * n + x - y + (dx - dy)
   let lon = phase * @math.PI / (4.0 * n)
-  { lon: wrap_longitude(lon), lat: @math.asin(height * 2.0 / (3.0 * n)), }
+  radians_point(wrap_longitude(lon), @math.asin(height * 2.0 / (3.0 * n)))
 }
 
 ///|

@@ -23,25 +23,25 @@ fn edge_normal(a : LonLat, b : LonLat) -> Vector raise HealpixError {
     let sign = if lat > 0.0 { 1.0 } else { -1.0 }
     return Vector::new(-sign * @math.sin(lon), sign * @math.cos(lon), 0.0)
   }
-  let d = longitude_delta(a.lon, b.lon)
+  let (d, opposite) = longitude_arc(a, b)
   let mid = a.lon.min(b.lon) + (if a.lon <= b.lon { d } else { -d }) / 2.0
   let (sh, ch) = if d.abs() <= half_pi {
     (@math.sin(d / 2.0), @math.cos(d / 2.0))
   } else {
-    let residual = (@math.PI - d.abs()) / 2.0
+    let residual = opposite / 2.0
     let sign = if d < 0.0 { -1.0 } else { 1.0 }
     (sign * @math.cos(residual), @math.sin(residual))
   }
   // Use the small latitude sum/difference directly. For the other one,
   // add like-signed products instead of rounding a value close to ±pi.
-  let ca = @math.cos(a.lat)
-  let cb = @math.cos(b.lat)
+  let ca = latitude_cos(a)
+  let cb = latitude_cos(b)
   let sa = @math.sin(a.lat)
   let sb = @math.sin(b.lat)
   let (sum_sin, diff_sin) = if (a.lat < 0.0) == (b.lat < 0.0) {
-    (sa * cb + ca * sb, @math.sin(a.lat - b.lat))
+    (sa * cb + ca * sb, @math.sin(latitude_offset(a, b, false)))
   } else {
-    (@math.sin(a.lat + b.lat), sa * cb - ca * sb)
+    (@math.sin(latitude_offset(a, b, true)), sa * cb - ca * sb)
   }
   let x = -sh * sum_sin
   let y = ch * diff_sin

@@ -187,3 +187,92 @@ test "one subpixel step inside a polar sector is not the next sector" {
     }
   }
 }
+
+///|
+test "degree meridians keep adjacent bins on every quadrant and level" {
+  for level in 1..<14 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    let start = 6 * n * n - 2 * n
+    for k in 1..<(4 * n) {
+      let lon = k.to_double() * 90.0 / n.to_double()
+      let left = (lon.reinterpret_as_int64() - 1L).reinterpret_as_double()
+      let right = (lon.reinterpret_as_int64() + 1L).reinterpret_as_double()
+      assert_eq(g.lonlat_to_ring(LonLat::degrees(left, 0.0)), start + k - 1)
+      assert_eq(g.lonlat_to_ring(LonLat::degrees(right, 0.0)), start + k)
+      for sign in [-1, 1] {
+        let p = LonLat::degrees(lon, sign.to_double() * 1.0e-14)
+        let index = start - sign * 4 * n + k
+        assert_eq(g.lonlat_to_ring(p), index)
+        assert_eq(g.lonlat_to_nested(p), g.ring_to_nested(index))
+      }
+    }
+  }
+}
+
+///|
+test "nearby observations on either side of a rotated vertex remain distinct" {
+  let g = Grid::new(4)
+  let pts = [LonLat::degrees(247.5, 1.0e-14), LonLat::degrees(247.5, -1.0e-14)]
+  let stats = Catalog::new(g, pts, 2).bin_values(
+    [Some(10.0), Some(20.0)],
+    [1.0, 1.0],
+    192,
+  )
+  for (id, mean) in [(123, 10.0), (120, 20.0)] {
+    assert_eq(stats.counts().get(id), Some(1.0))
+    assert_eq(stats.means().get(id), Some(mean))
+    assert_eq(stats.variances().get(id), Some(0.0))
+  }
+  assert_eq(stats.counts().get(121), Some(0.0))
+  assert_eq(g.lonlat_to_ring(LonLat::degrees(247.49999999999997, 0.0)), 98)
+}
+
+///|
+test "large finite radian inputs use full precision argument reduction" {
+  let g = Grid::new(2)
+  for
+    (x, ref_lon) in [
+      (1.0e16, 2.2474252491623665),
+      (1.0e30, 3.1322610492283265),
+      (-1.0e30, 3.1509242579512597),
+      (1.0e99, 0.03055441334901932),
+      (1.0e300, 4.099312823027354),
+      (1.7976931348623157e308, 3.136630678439006),
+    ] {
+    let p = LonLat::new(x, 0.21)
+    assert_true((p.longitude() - ref_lon).abs() < 1.0e-15)
+    let region = LonLatBox::new(x, 0.5, -1.0, 1.0)
+    assert_true(region.contains(p))
+    assert_true(region.contains(LonLat::new(ref_lon + 0.25, 0.0)))
+    assert_false(region.contains(LonLat::new(ref_lon + 0.75, 0.0)))
+  }
+  let p = LonLat::new(1.0e16, 0.21)
+  assert_eq(g.lonlat_to_ring(p), 15)
+  assert_eq(g.lonlat_to_nested(p), 4)
+}
+
+///|
+test "exact half-sine latitudes assign equatorial vertices consistently at every level" {
+  for level in 2..<14 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    for (r, lat) in [(5 * n / 4, 30.0), (11 * n / 4, -30.0)] {
+      let ring = g.ring_info(r)
+      let shifted = ring.first_longitude() != 0.0
+      let start = if shifted { 0 } else { 1 }
+      for offset in [0, n, 2 * n, 3 * n] {
+        let lon = (2 * offset + start).to_double() * 45.0 / n.to_double()
+        let px = ring.start() + offset + start
+        for
+          a in [
+            LonLat::degrees(lon, lat),
+            LonLat::new(lon * (@math.PI / 180.0), lat * (@math.PI / 180.0)),
+          ] {
+          assert_eq(g.lonlat_to_ring(a), px)
+          assert_eq(g.lonlat_to_nested(a), g.ring_to_nested(px))
+        }
+      }
+    }
+  }
+}

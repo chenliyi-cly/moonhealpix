@@ -155,13 +155,55 @@ fn FitsStream::chars(r : FitsStream, n : Int32) -> String raise HealpixError {
 }
 
 ///|
+/// Only a null primary and a two-axis, one-field BINTABLE are supported.
+/// Check exact indexed roots, not prefixes: e.g. NAXIS3A is not NAXISn.
+/// FITS 4.0 section 4.1.2.1 forbids leading zeros on keyword indices.
+fn fits_check_structure(
+  key : String,
+  primary : Bool,
+) -> Unit raise HealpixError {
+  // Neither HDU has a heap (PCOUNT = 0); the primary has no groups.
+  if key == "THEAP" ||
+    (primary && (key == "PCOUNT" || key == "GCOUNT" || key == "TFIELDS")) {
+    raise InvalidData
+  }
+  let mut i = key.length()
+  while i > 0 {
+    let c = key.at(i - 1).to_int()
+    if c < 48 || c > 57 {
+      break
+    }
+    i -= 1
+  }
+  if i == key.length() {
+    return
+  }
+  match key[:i] {
+    "NAXIS" =>
+      if primary || (key != "NAXIS1" && key != "NAXIS2") {
+        raise InvalidData
+      }
+    "TFORM"
+    | "TDIM"
+    | "TSCAL"
+    | "TZERO"
+    | "TNULL"
+    | "TTYPE"
+    | "TUNIT"
+    | "TDISP" => if primary || key[i:] != "1" { raise InvalidData }
+    _ => ()
+  }
+}
+
+///|
 /// Keep only structural keys, so optional COMMENT/HISTORY cards can repeat.
 fn FitsStream::header(
   r : FitsStream,
   first : String,
 ) -> Map[String, String] raise HealpixError {
   let fields : Map[String, String] = Map([])
-  let required = if first == "SIMPLE" {
+  let primary = first == "SIMPLE"
+  let required = if primary {
     ["SIMPLE", "BITPIX", "NAXIS"]
   } else {
     [
@@ -200,6 +242,7 @@ fn FitsStream::header(
       }
       break
     }
+    fits_check_structure(key, primary)
     match key {
       "SIMPLE"
       | "BITPIX"
@@ -211,6 +254,7 @@ fn FitsStream::header(
       | "GCOUNT"
       | "PCOUNT"
       | "TFORM1"
+      | "TDIM1"
       | "MOCVERS"
       | "MOCDIM"
       | "ORDERING"
@@ -228,6 +272,7 @@ fn FitsStream::header(
         let string_field = match key {
           "XTENSION"
           | "TFORM1"
+          | "TDIM1"
           | "MOCVERS"
           | "MOCDIM"
           | "ORDERING"
@@ -308,6 +353,29 @@ fn fits_scalar_width(form : String) -> Int32 raise HealpixError {
     75 => 8 // K
     74 => 4 // J
     _ => raise InvalidData
+  }
+}
+
+///|
+/// FITS 4.0 section 7.3.2: unused array elements are undefined fill.
+/// With a scalar TFORM1 every dimension must be one; no product is needed.
+fn fits_scalar_shape(shape : String) -> Unit raise HealpixError {
+  let r : MocReader = { text: shape, pos: 0, }
+  r.expect(40) // (
+  while true {
+    r.space(false) |> ignore
+    if r.number(false) != 1 {
+      raise InvalidData
+    }
+    r.space(false) |> ignore
+    if r.peek() != 44 { // ,
+      break
+    }
+    r.pos += 1
+  }
+  r.expect(41) // )
+  if r.peek() != -1 {
+    raise InvalidData
   }
 }
 
@@ -517,6 +585,9 @@ pub fn Moc2::from_fits(
     o
   }
   let width = fits_scalar_width(fits_field(h, "TFORM1"))
+  if h.get("TDIM1") is Some(shape) {
+    fits_scalar_shape(shape)
+  }
   let n = fits_num(h, "NAXIS2")
   if fits_num(h, "NAXIS1") != width ||
     n > (data.length() - r.pos) / width ||

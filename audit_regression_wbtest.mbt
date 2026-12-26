@@ -172,7 +172,9 @@ test "audit compute the east endpoint before wrapping fractional and multi-turn 
     assert_true(box.contains(LonLat::degrees(base + 5.0, 0.0)))
     assert_true(!box.contains(LonLat::degrees(base + 10.0, 0.0)))
     let rad = LonLatBox::new(x, 0.5, -1.0, 1.0)
-    let start = x % (2.0 * @math.PI)
+    // High-precision reduction by true 2*pi, not the rounded binary64
+    // period whose accumulated phase error is macroscopic at 1e30.
+    let start = if x > 0.0 { 3.1322610492283265 } else { 3.1509242579512597 }
     assert_true(rad.contains(LonLat::new(start + 0.25, 0.0)))
     assert_true(!rad.contains(LonLat::new(start + 0.5, 0.0)))
   }
@@ -314,7 +316,16 @@ test "audit multi-turn box membership uses the requested width not a rounded inc
         ),
         (
           LonLatBox::new(x / 64.0, 1.375, -1.4, 1.4),
-          LonLatBox::new(x / 64.0 % (2.0 * @math.PI), 1.375, -1.4, 1.4),
+          LonLatBox::new(
+            if x > 0.0 {
+              2.07777121530127
+            } else {
+              4.205414091878317
+            },
+            1.375,
+            -1.4,
+            1.4,
+          ),
         ),
       ] {
       let q = g.query_box(b, g.npix(), 2 * g.npix())

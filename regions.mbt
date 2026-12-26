@@ -4,6 +4,7 @@
 pub struct LonLatBox {
   west : Double
   priv east : Double
+  priv latitude_bounds : (Double, Double)?
   width : Double
   south : Double
   north : Double
@@ -45,7 +46,14 @@ pub fn LonLatBox::new(
     raise InvalidAngle
   }
   let east = wrapped_east(west, width, 2.0 * @math.PI)
-  { west: wrap_longitude(west), east, width, south, north, }
+  {
+    west: wrap_longitude(west),
+    east,
+    width,
+    south,
+    north,
+    latitude_bounds: None,
+  }
 }
 
 ///|
@@ -55,7 +63,12 @@ pub fn LonLatBox::degrees(
   south : Double,
   north : Double,
 ) -> LonLatBox raise HealpixError {
-  if !finite(width) || width < 0.0 || width > 360.0 {
+  if !finite(width) ||
+    width < 0.0 ||
+    width > 360.0 ||
+    south < -90.0 ||
+    north > 90.0 ||
+    south > north {
     raise InvalidAngle
   }
   // Compute both endpoints in the input unit before conversion. Comparing
@@ -67,12 +80,29 @@ pub fn LonLatBox::degrees(
     deg_to_rad(south),
     deg_to_rad(north),
   )
-  { ..box, east: deg_to_rad(wrapped_east(west, width, 360.0)), }
+  {
+    ..box,
+    latitude_bounds: Some((south, north)),
+    east: deg_to_rad(wrapped_east(west, width, 360.0)),
+  }
+}
+
+///|
+// Keep the whole-ring fast path and individual point checks identical.
+fn LonLatBox::within_latitude(
+  self : LonLatBox,
+  lat : Double,
+  degrees : Double?,
+) -> Bool {
+  match (self.latitude_bounds, degrees) {
+    (Some((lo, hi)), Some(x)) => x >= lo && x <= hi
+    _ => lat >= self.south && lat <= self.north
+  }
 }
 
 ///|
 pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
-  if point.lat < self.south || point.lat > self.north || self.width == 0.0 {
+  if !self.within_latitude(point.lat, point.lat_deg) || self.width == 0.0 {
     return false
   }
   if self.width == 2.0 * @math.PI {
@@ -119,7 +149,7 @@ pub fn Grid::query_box(
     }
     work = work + 1
     let ring = self.ring_info(number)
-    if ring.latitude < region.south || ring.latitude > region.north {
+    if !region.within_latitude(ring.latitude, self.exact_ring_degrees(number)) {
       continue
     }
     if region.width == 2.0 * @math.PI {

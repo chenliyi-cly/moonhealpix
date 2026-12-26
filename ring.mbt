@@ -50,6 +50,20 @@ pub fn Grid::ring_count(self : Grid) -> Int32 {
 }
 
 ///|
+// In the equatorial belt z=2*(2*n-r)/(3*n). Publish the exact
+// degree knots instead of taking asin(1/2) and rounding a second time.
+fn Grid::exact_ring_degrees(self : Grid, number : Int32) -> Double? {
+  let phase = 4 * (2 * self.nside - number)
+  if phase == 0 {
+    Some(0.0)
+  } else if phase.abs() == 3 * self.nside {
+    Some(if phase > 0 { 30.0 } else { -30.0 })
+  } else {
+    None
+  }
+}
+
+///|
 pub fn Grid::ring_info(
   self : Grid,
   number : Int32,
@@ -66,6 +80,8 @@ pub fn Grid::ring_info(
   }
   let latitude = if number < n || number > 3 * n {
     polar_latitude((count / 4).to_double(), n.to_double(), number < n)
+  } else if self.exact_ring_degrees(number) is Some(y) {
+    deg_to_rad(y)
   } else {
     @math.asin((2 * n - number).to_double() * 2.0 / (3.0 * n.to_double()))
   }
@@ -127,13 +143,26 @@ pub fn Grid::ring_center(
   pixel : Int32,
 ) -> LonLat raise HealpixError {
   let r = self.pixel_ring(pixel)
-  { lon: r.center_longitude(pixel - r.start), lat: r.latitude, }
+  let x = r.center_degrees(pixel - r.start)
+  {
+    lon: deg_to_rad(x),
+    lat: r.latitude,
+    phase_lon: deg_to_rad(x),
+    lon_deg: Some(x),
+    lat_deg: self.exact_ring_degrees(r.number),
+    ring_count: r.count,
+  }
 }
 
 ///|
 // Use exactly the same rounding for the published center and the
 // interpolation knot. An ulp here can mix in a bright adjacent pixel.
 fn RingInfo::center_longitude(self : RingInfo, position : Int32) -> Double {
+  deg_to_rad(self.center_degrees(position))
+}
+
+///|
+fn RingInfo::center_degrees(self : RingInfo, position : Int32) -> Double {
   let phase = 2 * position + (if self.first_longitude == 0.0 { 0 } else { 1 })
-  deg_to_rad(phase.to_double() * 180.0 / self.count.to_double())
+  phase.to_double() * 180.0 / self.count.to_double()
 }
