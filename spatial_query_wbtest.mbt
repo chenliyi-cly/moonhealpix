@@ -170,3 +170,77 @@ test "bounding-cap tree cones prune actual source candidates" {
     0,
   )
 }
+
+///|
+test "near-antipodal meridian edge agrees with subdivision at the north pole" {
+  let g = Grid::new(8192)
+  let pole = LonLat::degrees(0.0, 90.0)
+  for
+    (x, pixel, inside) in [
+      (49.227783203125, 57301674, true),
+      (49.715087890625, 57301398, false),
+    ] {
+    let a = LonLat::degrees(x, 0.0)
+    let c = LonLat::degrees(x + 90.0, 0.0)
+    let b = LonLat::degrees(x + 180.0, 7.0e-11)
+    let center = g.nested_center(pixel)
+    // The closing meridian divides these northern points by longitude.
+    assert_eq(center.longitude() > a.longitude(), inside)
+    assert_true(center.latitude() > 0.0)
+    for vertices in [[a, c, b], [b, c, a], [a, c, b, pole]] {
+      let poly = SphericalPolygon::new(vertices, 4)
+      assert_eq(poly.contains(center), inside)
+      assert_eq(poly.vertices(), vertices)
+    }
+    let cover = g.cover_polygon(
+      SphericalPolygon::new([a, c, b], 3),
+      0,
+      g.npix(),
+      10000000,
+    )
+    assert_true(cover.pixels().contains(pixel))
+    assert_false(cover.interior().contains(pixel))
+  }
+}
+
+///|
+test "a short collinear meridian edge preserves the same closed convex polygon" {
+  for x in [0.0, 37.0, 123.0, 359.0] {
+    let a = LonLat::degrees(x, 20.0)
+    let b = LonLat::degrees(x, 20.1)
+    let c = LonLat::degrees(x, 50.0)
+    let d = LonLat::degrees(x - 20.0, 50.0)
+    let e = LonLat::degrees(x - 20.0, 20.0)
+    let plain = SphericalPolygon::new([a, c, d, e], 4)
+    for vs in [[a, b, c, d, e], [e, d, c, b, a]] {
+      let split = SphericalPolygon::new(vs, 5)
+      assert_true(split.contains(b))
+      assert_true(split.contains(LonLat::degrees(x - 5.0, 35.0)))
+      assert_false(split.contains(LonLat::degrees(x + 0.001, 35.0)))
+      let g = Grid::new(8)
+      assert_eq(
+        g.query_polygon(split, 768, 2000).pixels(768),
+        g.query_polygon(plain, 768, 2000).pixels(768),
+      )
+    }
+  }
+}
+
+///|
+test "vertices in opposite polar caps give the same region in both windings" {
+  let g = Grid::new(1)
+  // High precision Cartesian halfspaces exclude centers 0 and 8 by >1e-7.
+  // The two near-antipodes here differ by only 45 degrees in longitude.
+  for sign in [1.0, -1.0] {
+    let a = LonLat::degrees(14.63881, sign * 89.99999999)
+    let b = LonLat::degrees(59.63881, -sign * 89.99999998)
+    let c = LonLat::degrees(135.0, 0.0)
+    for vs in [[a, b, c], [c, b, a], [b, a, c], [c, a, b]] {
+      let poly = SphericalPolygon::new(vs, 3)
+      assert_eq(g.query_polygon(poly, 12, 12).pixels(12), [5])
+      for p = 0; p < 12; p = p + 1 {
+        assert_eq(poly.contains(g.nested_center(p)), p == 5)
+      }
+    }
+  }
+}

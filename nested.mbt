@@ -69,7 +69,11 @@ fn Grid::point_face(self : Grid, point : LonLat) -> FaceXY {
     }
     { face, x: jm % n, y: n - jp % n - 1, }
   } else {
-    let tmp = n.to_double() * (3.0 * (1.0 - za)).sqrt()
+    let tmp = if point.lat.abs() == @math.PI / 2.0 {
+      0.0
+    } else {
+      n.to_double() * @math.cos(point.lat) * (3.0 / (1.0 + za)).sqrt()
+    }
     let jp = @math.floor(tp * tmp).to_int().min(n - 1)
     let jm = @math.floor((1.0 - tp) * tmp).to_int().min(n - 1)
     if z >= 0.0 {
@@ -110,23 +114,39 @@ fn face_phase(face : Int32) -> Int32 {
 
 ///|
 /// Continuous HEALPix face projection; coordinates run from 0 to nside.
-fn face_lonlat(grid : Grid, face : Int32, x : Double, y : Double) -> LonLat {
+fn face_lonlat(
+  grid : Grid,
+  face : Int32,
+  x : Double,
+  y : Double,
+  dx~ : Double = 0.0,
+  dy~ : Double = 0.0,
+) -> LonLat {
   let n = grid.nside.to_double()
-  let jr = face_row(face).to_double() * n - x - y
-  let (nr, z) = if jr < n {
-    (jr, 1.0 - jr * jr / (3.0 * n * n))
-  } else if jr > 3.0 * n {
-    let r = 4.0 * n - jr
-    (r, -1.0 + r * r / (3.0 * n * n))
-  } else {
-    (n, (2.0 * n - jr) * (2.0 / (3.0 * n)))
+  // Subtract the integral pixel origin before applying the subpixel
+  // offsets. In particular do not subtract a rounded ring from 4*n.
+  let north = face < 4
+  let u = if north { n - y - dy } else { x + dx }
+  let v = if north { n - x - dx } else { y + dy }
+  let r = u + v
+  if (north || face >= 8) && r < n {
+    let phase = if r == 0.0 { 0.5 } else { u / r }
+    let sector = (face % 4).to_double()
+    let lon = (sector + phase) * (@math.PI / 2.0)
+    // Keep an interior point inside its sector when adding the sector
+    // rounds the angle onto its eastern edge, including the 2*pi seam.
+    let east = (sector + 1.0) * (@math.PI / 2.0)
+    let inside = if v > 0.0 && lon >= east {
+      (east.reinterpret_as_int64() - 1L).reinterpret_as_double()
+    } else {
+      wrap_longitude(lon)
+    }
+    return { lon: inside, lat: polar_latitude(r, n, north), }
   }
-  let lon = if nr <= 0.0 {
-    face_phase(face).to_double() * @math.PI / 4.0
-  } else {
-    (face_phase(face).to_double() * nr + x - y) * @math.PI / (4.0 * nr)
-  }
-  { lon: wrap_longitude(lon), lat: @math.asin(clamp(z, -1.0, 1.0)), }
+  let height = (2 - face_row(face)).to_double() * n + x + y + (dx + dy)
+  let phase = face_phase(face).to_double() * n + x - y + (dx - dy)
+  let lon = phase * @math.PI / (4.0 * n)
+  { lon: wrap_longitude(lon), lat: @math.asin(height * 2.0 / (3.0 * n)), }
 }
 
 ///|

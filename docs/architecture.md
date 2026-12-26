@@ -1,6 +1,6 @@
 # MoonHEALPix 架构与实现边界
 
-本文描述 0.4.3 源码，以 [公开接口](../pkg.generated.mbti) 为准。生产代码位于同一 MoonBit 包内；Python 独立参考仅用于开发测试。工具链和运行命令见 [README](../README.md)，本文不推断远端持续集成或发布状态。
+本文描述 0.4.4 源码，以 [公开接口](../pkg.generated.mbti) 为准。生产代码位于同一 MoonBit 包内；Python 独立参考仅用于开发测试。工具链和运行命令见 [README](../README.md)，本文不推断远端持续集成或发布状态。
 
 ## 模块与数据流
 

@@ -132,7 +132,7 @@ pub fn Catalog::search_cone(
           }
           tested_sources = tested_sources + 1
           let index = self.indices[i].1
-          let distance = vector.separation(self.sources[index].vector())
+          let distance = center.separation(self.sources[index])
           if distance <= radius {
             if hits.length() >= max_hits {
               raise ResourceLimit

@@ -3,21 +3,51 @@
 /// Vertex winding may be either direction. Non-convex, duplicate and antipodal
 /// edges are rejected instead of silently reinterpreted as a different region.
 struct SphericalPolygon {
-  vertices : Array[Vector]
+  vertices : Array[LonLat]
   normals : Array[Vector]
 }
 
 ///|
-fn cross_unit(a : Vector, b : Vector) -> Vector raise HealpixError {
-  // (a+b) cross (b-a) = 2(a cross b). Forming the short chord first
-  // avoids subtracting two large, nearly equal products for a short edge.
-  let sx = a.x + b.x
-  let sy = a.y + b.y
-  let sz = a.z + b.z
-  let dx = b.x - a.x
-  let dy = b.y - a.y
-  let dz = b.z - a.z
-  Vector::new(sy * dz - sz * dy, sz * dx - sx * dz, sx * dy - sy * dx)
+// Express the cross product in a frame whose meridian bisects the
+// longitude arc. Reversing an edge uses the same frame and negates the
+// normal. Longitude alone cannot distinguish a short edge from a nearly
+// antipodal one: even points on opposite polar caps may share a meridian.
+fn edge_normal(a : LonLat, b : LonLat) -> Vector raise HealpixError {
+  let half_pi = @math.PI / 2.0
+  if a.lat.abs() == half_pi || b.lat.abs() == half_pi {
+    let (lat, lon) = if a.lat.abs() == half_pi {
+      (a.lat, b.lon)
+    } else {
+      (-b.lat, a.lon)
+    }
+    let sign = if lat > 0.0 { 1.0 } else { -1.0 }
+    return Vector::new(-sign * @math.sin(lon), sign * @math.cos(lon), 0.0)
+  }
+  let d = longitude_delta(a.lon, b.lon)
+  let mid = a.lon.min(b.lon) + (if a.lon <= b.lon { d } else { -d }) / 2.0
+  let (sh, ch) = if d.abs() <= half_pi {
+    (@math.sin(d / 2.0), @math.cos(d / 2.0))
+  } else {
+    let residual = (@math.PI - d.abs()) / 2.0
+    let sign = if d < 0.0 { -1.0 } else { 1.0 }
+    (sign * @math.cos(residual), @math.sin(residual))
+  }
+  // Use the small latitude sum/difference directly. For the other one,
+  // add like-signed products instead of rounding a value close to ±pi.
+  let ca = @math.cos(a.lat)
+  let cb = @math.cos(b.lat)
+  let sa = @math.sin(a.lat)
+  let sb = @math.sin(b.lat)
+  let (sum_sin, diff_sin) = if (a.lat < 0.0) == (b.lat < 0.0) {
+    (sa * cb + ca * sb, @math.sin(a.lat - b.lat))
+  } else {
+    (@math.sin(a.lat + b.lat), sa * cb - ca * sb)
+  }
+  let x = -sh * sum_sin
+  let y = ch * diff_sin
+  let co = @math.cos(mid)
+  let si = @math.sin(mid)
+  Vector::new(x * co - y * si, x * si + y * co, 2.0 * sh * ch * (ca * cb))
 }
 
 ///|
@@ -60,7 +90,7 @@ pub fn SphericalPolygon::new(
     if length < 1.0e-12 || length > @math.PI - 1.0e-12 {
       raise InvalidData
     }
-    let n = cross_unit(a, b)
+    let n = edge_normal(vertices[i], vertices[(i + 1) % vs.length()])
     let side = n.dot(middle)
     if side.abs() <= 1.0e-14 {
       raise InvalidData
@@ -70,7 +100,7 @@ pub fn SphericalPolygon::new(
       raise InvalidData
     }
     winding = sign
-    let inward = if sign > 0 { n } else { Vector::new(-n.x, -n.y, -n.z) }
+    let inward = if sign > 0 { n } else { { x: -n.x, y: -n.y, z: -n.z, } }
     for v in vs {
       if inward.dot(v) < -1.0e-14 {
         raise InvalidData
@@ -96,12 +126,12 @@ pub fn SphericalPolygon::new(
       raise InvalidData
     }
   }
-  { vertices: vs, normals, }
+  { vertices: vertices.copy(), normals, }
 }
 
 ///|
 pub fn SphericalPolygon::vertices(self : SphericalPolygon) -> Array[LonLat] {
-  self.vertices.map(v => v.lonlat())
+  self.vertices.copy()
 }
 
 ///|

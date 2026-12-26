@@ -14,7 +14,7 @@ pub fn Grid::pixel_position(
     return self.nested_center(pixel)
   }
   let c = self.pixel_face(pixel)
-  face_lonlat(self, c.face, c.x.to_double() + dx, c.y.to_double() + dy)
+  face_lonlat(self, c.face, c.x.to_double(), c.y.to_double(), dx~, dy~)
 }
 
 ///|

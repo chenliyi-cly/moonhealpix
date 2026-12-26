@@ -111,3 +111,79 @@ test "a latitude just north or south of an equatorial vertex selects its adjacen
     }
   }
 }
+
+///|
+test "subpixel offsets remain distinct from either pole at maximum resolution" {
+  let g = Grid::new(8192)
+  for (pixel, sign) in [(67108863, 1.0), (536870912, -1.0)] {
+    let pole = LonLat::degrees(0.0, 90.0 * sign)
+    for d in [5.0e-5, 1.0e-6, 1.0e-8] {
+      let offset = if sign > 0.0 { 1.0 - d } else { d }
+      let p = g.pixel_position(pixel, offset, offset)
+      // Small-angle polar distance sqrt(2/3) * (2d/n); cubic term < 1e-24.
+      let expected = 0.816496580927726 * (2.0 * d / 8192.0)
+      assert_true((p.separation(pole) - expected).abs() < 4.0e-16)
+      assert_eq(g.lonlat_to_nested(p), pixel)
+      let catalog = Catalog::new(g, [p, pole], 2)
+      assert_eq(catalog.query_cone(pole, 0.0, 2, 32).length(), 1)
+    }
+  }
+}
+
+///|
+test "tiny negative longitudes stay west of the seam in points, boxes and catalogs" {
+  let zero = LonLat::new(0.0, 0.0)
+  assert_eq(LonLat::new(-2.0 * @math.PI, 0.0), zero)
+  assert_eq(LonLat::degrees(-360.0, 0.0), zero)
+  for
+    (west, box) in [
+      (
+        LonLat::new(-1.0e-16, 0.0),
+        LonLatBox::new(-1.0e-16, 1.0e-16, -1.56, 1.56),
+      ),
+      (
+        LonLat::degrees(-1.0e-15, 0.0),
+        LonLatBox::degrees(-1.0e-15, 1.0e-15, -89.0, 89.0),
+      ),
+    ] {
+    assert_true(
+      west.longitude() < 2.0 * @math.PI && west.longitude() > @math.PI,
+    )
+    assert_true(box.contains(west))
+    assert_false(box.contains(zero))
+    for level = 1; level <= 13; level = level + 1 {
+      let g = Grid::from_level(level)
+      let ring = g.ring_info(2 * g.nside())
+      let last = ring.start() + ring.count() - 1
+      assert_eq(g.lonlat_to_ring(west), last)
+      assert_eq(g.lonlat_to_nested(west), g.ring_to_nested(last))
+    }
+    let g = Grid::new(2)
+    assert_eq(g.query_box(box, 48, 200).count(), 0)
+    assert_eq(
+      Catalog::new(g, [west, zero], 2).query_cone(zero, 0.0, 2, 30).length(),
+      1,
+    )
+  }
+}
+
+///|
+test "one subpixel step inside a polar sector is not the next sector" {
+  let d = 1.1102230246251565e-16
+  for level = 0; level <= 13; level = level + 1 {
+    let g = Grid::from_level(level)
+    let area = g.nside() * g.nside()
+    for k = 0; k < 4; k = k + 1 {
+      let north = (k + 1) * area - 1
+      let south = (k + 8) * area
+      for (pixel, x, y) in [(north, 1.0 - d, 0.25), (south, 0.75, d)] {
+        let point = g.pixel_position(pixel, x, y)
+        assert_true(point.longitude() < (k + 1).to_double() * (@math.PI / 2.0))
+        assert_true(point.longitude() > k.to_double() * (@math.PI / 2.0))
+        assert_eq(g.lonlat_to_nested(point), pixel)
+      }
+      let edge = g.pixel_position(north, 1.0, 0.25)
+      assert_eq(edge.longitude(), ((k + 1) % 4).to_double() * (@math.PI / 2.0))
+    }
+  }
+}

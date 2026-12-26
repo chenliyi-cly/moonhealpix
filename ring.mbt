@@ -62,26 +62,14 @@ pub fn Grid::ring_info(
   let first = if number >= n && number <= 3 * n && ((number + n) & 1) != 0 {
     0.0
   } else {
-    @math.PI / count.to_double()
+    deg_to_rad(180.0 / count.to_double())
   }
-  let z = if number < n || number > 3 * n {
-    let r = (count / 4).to_double()
-    let v = 1.0 - r * r / (3.0 * n.to_double() * n.to_double())
-    if number < n {
-      v
-    } else {
-      -v
-    }
+  let latitude = if number < n || number > 3 * n {
+    polar_latitude((count / 4).to_double(), n.to_double(), number < n)
   } else {
-    (2 * n - number).to_double() * 2.0 / (3.0 * n.to_double())
+    @math.asin((2 * n - number).to_double() * 2.0 / (3.0 * n.to_double()))
   }
-  {
-    number,
-    start,
-    count,
-    latitude: @math.asin(clamp(z, -1.0, 1.0)),
-    first_longitude: first,
-  }
+  { number, start, count, latitude, first_longitude: first, }
 }
 
 ///|
@@ -139,10 +127,13 @@ pub fn Grid::ring_center(
   pixel : Int32,
 ) -> LonLat raise HealpixError {
   let r = self.pixel_ring(pixel)
-  let phase = 2 * (pixel - r.start) +
-    (if r.first_longitude == 0.0 { 0 } else { 1 })
-  {
-    lon: deg_to_rad(phase.to_double() * 180.0 / r.count.to_double()),
-    lat: r.latitude,
-  }
+  { lon: r.center_longitude(pixel - r.start), lat: r.latitude, }
+}
+
+///|
+// Use exactly the same rounding for the published center and the
+// interpolation knot. An ulp here can mix in a bright adjacent pixel.
+fn RingInfo::center_longitude(self : RingInfo, position : Int32) -> Double {
+  let phase = 2 * position + (if self.first_longitude == 0.0 { 0 } else { 1 })
+  deg_to_rad(phase.to_double() * 180.0 / self.count.to_double())
 }

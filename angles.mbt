@@ -47,11 +47,26 @@ fn clamp(x : Double, lo : Double, hi : Double) -> Double {
 fn wrap_angle(value : Double, period : Double) -> Double {
   let r = value % period
   let y = if r < 0.0 { r + period } else { r }
-  // A tiny negative remainder can round up to the period on addition.
-  if y >= period || y == 0.0 {
+  // Keep an inexact western approach on the west side of the seam.
+  // Exact negative multiples have a zero remainder, not a rounded turn.
+  if y >= period {
+    (period.reinterpret_as_int64() - 1L).reinterpret_as_double()
+  } else if y == 0.0 {
     0.0
   } else {
     y
+  }
+}
+
+///|
+// 1 - cos(colatitude) = r²/(3 n²). Inverting the half-angle keeps
+// subpixel distances even when the cosine would round to exactly one.
+fn polar_latitude(r : Double, n : Double, north : Bool) -> Double {
+  let colat = 2.0 * @math.asin(r / (6.0.sqrt() * n))
+  if north {
+    @math.PI / 2.0 - colat
+  } else {
+    colat - @math.PI / 2.0
   }
 }
 
@@ -165,6 +180,59 @@ pub fn Vector::separation(self : Vector, other : Vector) -> Double {
 }
 
 ///|
+// Signed shortest arc. For a wrapped pair add the two positive distances
+// to the seam. Recognize a half-turn computed in the input coordinate,
+// even when subtracting the two rounded longitudes would lose one ulp.
+fn longitude_delta(a : Double, b : Double) -> Double {
+  let lo = a.min(b)
+  let hi = a.max(b)
+  let delta = if hi == lo + @math.PI {
+    @math.PI
+  } else if hi - lo > @math.PI {
+    -(2.0 * @math.PI - hi + lo)
+  } else {
+    hi - lo
+  }
+  if a <= b {
+    delta
+  } else {
+    -delta
+  }
+}
+
+///|
 pub fn LonLat::separation(self : LonLat, other : LonLat) -> Double {
-  self.vector().separation(other.vector())
+  // A pole has no preferred longitude. Keep limiting rings and meridians
+  // exact rather than recomputing their distances via three trig products.
+  let half_pi = @math.PI / 2.0
+  let lat = (self.lat - other.lat).abs()
+  if self.lat.abs() == half_pi ||
+    other.lat.abs() == half_pi ||
+    self.lon == other.lon {
+    return lat
+  }
+  let lon = longitude_delta(self.lon, other.lon).abs()
+  if self.lat == 0.0 && other.lat == 0.0 {
+    return lon
+  }
+  if lon == @math.PI {
+    return @math.PI - (self.lat + other.lat).abs()
+  }
+  if lon == half_pi && (self.lat == 0.0 || other.lat == 0.0) {
+    return half_pi
+  }
+  // Compute both half-chords directly. Neither a tiny distance nor its
+  // antipodal complement is obtained by subtracting two near-unit vectors.
+  let scale = @math.cos(self.lat).sqrt() * @math.cos(other.lat).sqrt()
+  if lat < 1.0e-8 && lon < 1.0e-8 {
+    // At this scale the omitted cubic term is below binary64 roundoff;
+    // do not halve subnormal offsets before taking the norm.
+    return @math.hypot(lat, scale * lon)
+  }
+  let near = @math.hypot(@math.sin(lat / 2.0), scale * @math.sin(lon / 2.0))
+  let far = @math.hypot(
+    @math.sin((self.lat + other.lat) / 2.0),
+    scale * @math.cos(lon / 2.0),
+  )
+  2.0 * @math.atan2(near, far)
 }

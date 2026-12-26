@@ -55,23 +55,6 @@ fn interpolation_anchor(
 }
 
 ///|
-/// Avoid loss of precision in asin(1 - r*r/(3*n*n)) near the poles.
-fn interpolation_latitude(grid : Grid, ring : RingInfo) -> Double {
-  let r = ring.number.min(4 * grid.nside - ring.number)
-  if r < grid.nside {
-    let colat = 2.0 *
-      @math.asin(r.to_double() / (6.0.sqrt() * grid.nside.to_double()))
-    if ring.number < grid.nside {
-      @math.PI / 2.0 - colat
-    } else {
-      colat - @math.PI / 2.0
-    }
-  } else {
-    ring.latitude
-  }
-}
-
-///|
 fn interpolation_near_longitude(lon : Double, reference : Double) -> Double {
   if reference - lon > @math.PI {
     lon + 2.0 * @math.PI
@@ -91,7 +74,7 @@ fn interpolation_ring_pair(
 ) -> (Int32, Double) {
   let position = pixel - ring.start
   let center = interpolation_near_longitude(
-    ring.first_longitude + position.to_double() * ring.longitude_step(),
+    ring.center_longitude(position),
     lon,
   )
   let direction = if lon < center { -1 } else { 1 }
@@ -120,7 +103,7 @@ pub fn Grid::bilinear_interpolation_weights(
 ) -> (Array[Int32], Array[Double]) raise HealpixError {
   let first = interpolation_anchor(self, point)
   let ring = self.pixel_ring(first)
-  let lat = interpolation_latitude(self, ring)
+  let lat = ring.latitude
   let (second, x) = interpolation_ring_pair(ring, first, point.lon)
   let adjacent = ring.number + (if point.lat > lat { -1 } else { 1 })
   let (third, fourth, weights) = if adjacent > 0 && adjacent < 4 * self.nside {
@@ -137,11 +120,7 @@ pub fn Grid::bilinear_interpolation_weights(
       .min(next_ring.count - 1)
     let third = next_ring.start + position
     let (fourth, next_x) = interpolation_ring_pair(next_ring, third, point.lon)
-    let y = clamp(
-      (point.lat - lat) / (interpolation_latitude(self, next_ring) - lat),
-      0.0,
-      1.0,
-    )
+    let y = clamp((point.lat - lat) / (next_ring.latitude - lat), 0.0, 1.0)
     (
       third,
       fourth,

@@ -31,7 +31,6 @@ pub fn Grid::query_disc(
     return PixelSet::new(self, Ring, [{ start: 0, end: self.npix, }])
   }
   let ranges : Array[PixelRange] = []
-  let cv = center.vector()
   let sin_c = @math.sin(center.lat)
   let cos_c = @math.cos(center.lat)
   let cos_radius = @math.cos(radius)
@@ -76,7 +75,7 @@ pub fn Grid::query_disc(
       work = work + 1
       let p = ring.start + modulo(j, ring.count)
       let point = self.ring_center(p)
-      if cv.separation(point.vector()) <= radius {
+      if center.separation(point) <= radius {
         if selected >= max_pixels {
           raise ResourceLimit
         }

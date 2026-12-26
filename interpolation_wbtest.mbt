@@ -191,3 +191,41 @@ test "interpolation physical map invariant under ordering" {
     )
   }
 }
+
+///|
+test "a map's own centers have exactly one nonzero coefficient in both orderings" {
+  for level = 0; level <= 13; level = level + 1 {
+    let g = Grid::from_level(level)
+    let n = g.nside()
+    for r in [1, n, 2 * n, 3 * n, g.ring_count()] {
+      let ring = g.ring_info(r)
+      for j in [0, ring.count() / 2, ring.count() - 1] {
+        let pixel = ring.start() + j
+        let point = g.ring_center(pixel)
+        let nested = g.ring_to_nested(pixel)
+        assert_eq(g.nested_center(nested), point)
+        for (order, expected) in [(Ring, pixel), (Nested, nested)] {
+          let (indices, weights) = g.bilinear_interpolation_weights(
+            point, order,
+          )
+          assert_eq(indices[0], expected)
+          assert_eq(weights, [1.0, 0.0, 0.0, 0.0])
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a dark pixel at its own center receives no light from bright neighbors" {
+  for (n, pixel) in [(2, 25), (32, 0), (32, 12287)] {
+    let g = Grid::new(n)
+    let point = g.ring_center(pixel)
+    let map = ScalarMap::filled(g, Ring, Some(1.0e16), g.npix()).with_value(
+      pixel,
+      Some(0.0),
+    )
+    assert_eq(map.interpolate_bilinear(point), Some(0.0))
+    assert_eq(map.reorder(Nested).interpolate_bilinear(point), Some(0.0))
+  }
+}
