@@ -132,17 +132,10 @@ pub fn LonLatBox::degrees(
 fn LonLatBox::within_latitude(
   self : LonLatBox,
   lat : Double,
-  degrees : Double?,
+  degrees : Double,
 ) -> Bool {
   match self.latitude_bounds {
-    Some((lo, hi)) => {
-      let x = published_latitude(lat, degrees)
-      // Raw radians have no distinguished degree knot. A closed endpoint
-      // can have been supplied in either unit; accept exact equality in
-      // either representation, never a neighbourhood of the endpoint.
-      (x >= lo && x <= hi) ||
-      (degrees is None && (lat == self.south || lat == self.north))
-    }
+    Some((lo, hi)) => degrees >= lo && degrees <= hi
     None => lat >= self.south && lat <= self.north
   }
 }
@@ -160,32 +153,51 @@ fn box_degree_phase(d : Double) -> Double {
 
 ///|
 pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
-  let degrees = if point.ring_count != 0 {
-    Some(point.latitude_degrees())
-  } else {
-    point.lat_deg
-  }
-  if !self.within_latitude(point.lat, degrees) {
+  if !self.within_latitude(point.lat, point.latitude_degrees()) {
     return false
+  }
+  let point = if self.longitude_bounds is Some(_) {
+    let p = partition_meridian(point)
+    // Two exact dyadic grid phases one reversible turn apart denote
+    // the same knot. If the signed phase projects a decimal exactly,
+    // prefer that shared key to an inexact positive degree projection.
+    let signed = p.lon - 2.0 * @math.PI
+    if point.lon_deg is None &&
+      p.lon == grid_meridian(p.lon) &&
+      signed + 2.0 * @math.PI == p.lon &&
+      signed == grid_meridian(signed) &&
+      (point.phase_lon == p.lon || point.phase_lon == signed) &&
+      decimal_angle(signed, None) is Some(d) &&
+      d / 90.0 * (@math.PI / 2.0) == signed {
+      { ..p, lon_deg: Some(d), }
+    } else {
+      p
+    }
+  } else if point.ring_count == 0 &&
+    point.lon_deg is Some(x) &&
+    degree_units(x) is None {
+    // Do not anchor a reversible degree inverse a second time on a
+    // separately rounded western projection of the same endpoint.
+    metric_point(point)
+  } else {
+    point
   }
   // Compare in the supplied unit. Adjacent degree values can project to
   // identical radians, including the end and start of adjacent partitions.
-  let (x, west, east, width, turn) = match
+  let (at_west, at_east, west, east, width, turn) = match
     (self.longitude_bounds, point.lon_deg) {
-    (Some((w, e, d)), Some(lon)) =>
-      (
-        box_degree_phase(lon),
-        box_degree_phase(w),
-        box_degree_phase(e),
-        d,
-        360.0,
-      )
+    (Some((w, e, d)), Some(lon)) => {
+      let x = box_degree_phase(lon)
+      (x, x, box_degree_phase(w), box_degree_phase(e), d, 360.0)
+    }
     (Some((w, e, _)), None) => {
       // Use one branch for both endpoints of every adjacent partition.
       let neg = point.phase_lon < 0.0
       let turn = 2.0 * @math.PI
+      let x = box_phase(point.phase_lon, turn)
       (
-        box_phase(point.phase_lon, turn),
+        x,
+        x,
         box_phase(deg_to_rad(degree_on_branch(w, neg)), turn),
         box_phase(deg_to_rad(degree_on_branch(e, neg)), turn),
         self.width,
@@ -195,18 +207,18 @@ pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
     (None, deg) => {
       let (w, e) = self.radian_bounds
       let turn = 2.0 * @math.PI
-      let phase = match deg {
-        Some(d) if mixed_meridian(d, w) => w
-        Some(d) if mixed_meridian(d, e) => e
-        _ => point.phase_lon
+      // Compare each edge on its own branch. A signed western knot and
+      // its positive projection may differ by several signed ulps after
+      // wrapping. Never pick a point's phase based on the *opposite* edge:
+      // the end of one box must compare just like the start of the next.
+      fn at(bound : Double) -> Double {
+        let phase = match deg {
+          Some(d) => deg_to_rad(degree_on_branch(d, bound < 0.0))
+          None => point.phase_lon
+        }
+        box_phase(phase, turn)
       }
-      (
-        box_phase(phase, turn),
-        box_phase(w, turn),
-        box_phase(e, turn),
-        self.width,
-        turn,
-      )
+      (at(w), at(e), box_phase(w, turn), box_phase(e, turn), self.width, turn)
     }
   }
   if width == 0.0 {
@@ -219,11 +231,11 @@ pub fn LonLatBox::contains(self : LonLatBox, point : LonLat) -> Bool {
     // When conversion or argument reduction rounds through the start,
     // the directed arc differs by a whole turn. Use the requested width
     // to distinguish a collapsed interval from its collapsed complement.
-    width > turn / 2.0 || x == west
+    width > turn / 2.0 || at_west == west
   } else if east > west {
-    x >= west && x < east
+    at_west >= west && at_east < east
   } else {
-    x >= west || x < east
+    at_west >= west || at_east < east
   }
 }
 
@@ -258,7 +270,7 @@ pub fn Grid::query_box(
       ring.latitude,
       self.exact_ring_degrees(number),
     )
-    if !region.within_latitude(ring.latitude, Some(knot)) {
+    if !region.within_latitude(ring.latitude, knot) {
       continue
     }
     if region.width == 2.0 * @math.PI {

@@ -376,3 +376,76 @@ test "projection reduces a negative longitude before converting its unit" {
     assert_eq(g.lonlat_to_ring(p), g.nested_to_ring(19))
   }
 }
+
+///|
+test "exact decimal projections stay in the same pixel across oblique seams" {
+  let g = Grid::new(2)
+  for
+    (x, y) in [
+      (359.999987134, 0.000010921),
+      (179.999921739, 0.000066430),
+      (269.999908873, 0.000077351),
+      (359.999908873, 0.000077351),
+    ] {
+    let p = LonLat::degrees(x, y)
+    let q = LonLat::new(p.longitude(), p.latitude())
+    assert_eq(p, q)
+    assert_eq(g.index(p, Nested), g.index(q, Nested))
+    assert_eq(g.index(p, Ring), g.index(q, Ring))
+    assert_eq(g.vector_to_nested(p.vector()), g.vector_to_nested(q.vector()))
+    assert_eq(Catalog::new(g, [p, q], 2).occupied_pixels(), 1)
+    assert_eq(Catalog::new(g, [p], 1).count_map(48).sample(q), Some(1.0))
+  }
+}
+
+///|
+test "catalogs do not split a published knot on finer grids" {
+  let g = Grid::new(2)
+  let h = Grid::new(4)
+  let p = g.ring_center(12)
+  let q = LonLat::degrees(0.0, p.latitude_degrees())
+  assert_eq(p.separation(q), 0.0)
+  assert_eq(h.index(p, Nested), h.index(q, Nested))
+  assert_eq(Catalog::new(h, [p, q], 2).occupied_pixels(), 1)
+  for level in 0..<13 {
+    let coarse = Grid::from_level(level)
+    let n = coarse.nside()
+    let fine = Grid::from_level(level + 1)
+    for r in [1, n, n + n / 2, 2 * n, 3 * n, 4 * n - 1] {
+      let ring = coarse.ring_info(r)
+      for j in [0, ring.count() / 4, ring.count() - 1] {
+        let center = coarse.ring_center(ring.start() + j)
+        let d = LonLat::degrees(
+          center.longitude_degrees(),
+          center.latitude_degrees(),
+        )
+        let a = LonLat::new(center.longitude(), center.latitude())
+        for copy in [a, d] {
+          assert_eq(center.separation(copy), 0.0)
+          assert_eq(fine.index(center, Ring), fine.index(copy, Ring))
+          assert_eq(
+            fine.vector_to_nested(center.vector()),
+            fine.vector_to_nested(copy.vector()),
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+test "polar rational longitudes retain the same child on every finer grid" {
+  let g = Grid::new(32)
+  for id in [1275, 11063] {
+    let p = g.ring_center(id)
+    let d = LonLat::degrees(p.longitude_degrees(), p.latitude_degrees())
+    let a = LonLat::new(p.longitude(), p.latitude())
+    for level in 6..<14 {
+      let fine = Grid::from_level(level)
+      for q in [d, a] {
+        assert_eq(p, q)
+        assert_eq(fine.index(p, Nested), fine.index(q, Nested))
+      }
+    }
+  }
+}

@@ -213,10 +213,30 @@ fn fits_check_structure(
 }
 
 ///|
+// FITS 4.0 Table 22: TDIM1 may describe a singleton, but the MOC
+// reader does not interpret a vector WCS on that column. Match only
+// primary axis definitions and transforms, not A..Z alternates, labels
+// or observation metadata. A transform can occur without an axis type.
+fn fits_primary_vector_wcs(key : String) -> Bool {
+  lexmatch key[:] {
+    re"^(WCAX|WCSX)1$" => true
+    re"^[1-9][0-9]?(CTYP|CUNI|CRVL|CDLT|CRPX|CROT|CZPH|CPER)1$" => true
+    re"^[1-9][0-9]?(CTY|CUN|CRV|CDE|CRP|CZP|CPR)1$" => true
+    re"^[1-9][0-9]?[1-9][0-9]?(PC|CD)1$" => true
+    re"^[1-9][0-9]?P?[VS]1_(0|[1-9][0-9]?)$" => true
+    re"^[1-9][0-9]?V1_X$" => true
+    _ => false
+  }
+}
+
+///|
 // FITS 4.0 Table 22. Resolve short and long primary pixel-list WCS
 // keywords before checking duplicates. An alternate axis (A..Z suffix)
 // does not replace the primary one. This table has exactly one column.
 fn fits_column_key(key : String) -> String raise HealpixError {
+  if fits_primary_vector_wcs(key) {
+    raise InvalidData
+  }
   match key {
     "TCTY1" => "TCTYP1"
     "TCUN1" => "TCUNI1"
@@ -715,6 +735,37 @@ fn fits_moc_epoch(h : Map[String, String], time_axis : Bool) -> Bool {
 }
 
 ///|
+// A FITS coordinate type can specify a transformation after the first
+// four columns (TIME-LOG, UTC--TAB, ...). The clock designator remains
+// a time axis regardless of its padding, scale or algorithm.
+fn fits_time_coordinate(value : String) -> Bool {
+  let mut end = 0
+  while end < value.length() && value.at(end) != '-' {
+    end += 1
+  }
+  match value[:end].trim().to_owned().to_upper() {
+    "TIME"
+    | "TCB"
+    | "TCG"
+    | "TDB"
+    | "TT"
+    | "TAI"
+    | "UTC"
+    | "UT1"
+    | "GPS"
+    | "LOCAL"
+    | "IAT"
+    | "ET"
+    | "TDT"
+    | "GMT"
+    | "UT"
+    | "UT0"
+    | "UT2" => true
+    _ => false
+  }
+}
+
+///|
 // TCB ticks count microseconds from JD 0 = MJD -2400000.5. Optional
 // FITS timing metadata must not reinterpret the same integer endpoints.
 fn fits_moc_clock(h : Map[String, String]) -> Bool {
@@ -905,6 +956,12 @@ pub fn Moc2::from_fits(
     o
   }
   let to = if dim == "SPACE" {
+    // A single spatial index column cannot double as a time coordinate.
+    // Do not confuse generic observation timestamps with a column axis.
+    if h.get_or_default("TTYPE1", "").to_upper() == "TIME" ||
+      fits_time_coordinate(h.get_or_default("TCTYP1", "")) {
+      raise InvalidData
+    }
     -1
   } else {
     let o = fits_num(h, "MOCORD_T")

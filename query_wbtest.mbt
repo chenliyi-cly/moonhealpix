@@ -704,3 +704,401 @@ test "decimal ring centers and their degree reloads use one meridian key" {
     assert_eq(a.separation(c) == 0.0, r.separation(c) == 0.0)
   }
 }
+
+///|
+test "equivalent source coordinates cannot split a closed cone or its ties" {
+  let g = Grid::new(8)
+  for i in 0..<360 {
+    let axis = LonLat::degrees(i.to_double() + 1.0 / 3.0, 0.0)
+    let a = LonLat::degrees((i + 1).to_double(), 0.0)
+    let b = LonLat::new(a.longitude(), a.latitude())
+    assert_true(a == b)
+    let c = Catalog::new(g, [a, b], 2)
+    let r = deg_to_rad(2.0 / 3.0)
+    let ids = c.query_cone(axis, r, 2, 100).map(h => h.index())
+    assert_true(ids.is_empty() || ids == [0, 1])
+    if i == 0 {
+      assert_eq(ids, [0, 1])
+    }
+    for origin in [axis, LonLat::degrees(44.7, 80.0), LonLat::new(0.97, -0.4)] {
+      let d = origin.separation(a)
+      assert_eq(d, origin.separation(b))
+      assert_eq(d, b.separation(origin))
+      assert_eq(c.query_cone(origin, d, 2, 100).map(h => h.index()), [0, 1])
+    }
+  }
+}
+
+///|
+test "ring reloads keep third-point distances and closed limiting circles" {
+  let pole = LonLat::degrees(0.0, 90.0)
+  for level in 0..<14 {
+    let g = Grid::from_level(level)
+    for i in [0, g.npix() / 3, g.npix() - 1] {
+      let p = g.ring_center(i)
+      let q = LonLat::degrees(p.longitude_degrees(), p.latitude_degrees())
+      let r = LonLat::new(p.longitude(), p.latitude())
+      let cat = Catalog::new(g, [p, q, r], 3)
+      for origin in [pole, LonLat::degrees(21.7, -7.2), LonLat::new(1.2, 0.34)] {
+        let radius = origin.separation(p)
+        assert_eq(cat.query_cone(origin, radius, 3, 100).map(h => h.index()), [
+          0, 1, 2,
+        ])
+        assert_eq(radius, origin.separation(q))
+        assert_eq(radius, origin.separation(r))
+      }
+    }
+  }
+}
+
+///|
+test "a rational polar meridian keeps its quarter turn and near-antipodal edge on reload" {
+  let g = Grid::new(8)
+  let p = g.ring_center(88)
+  let q = LonLat::degrees(p.longitude_degrees(), p.latitude_degrees())
+  let r = LonLat::new(p.longitude(), p.latitude())
+  let b = LonLat::degrees(37.0 * 45.0 / 7.0, -48.14120779429)
+  let c = LonLat::degrees(328.0, 0.0)
+  let h = Grid::new(32)
+  let axis = LonLat::degrees(51.0 * 45.0 / 7.0, 0.0)
+  let original = SphericalPolygon::new([p, b, c], 3)
+  let expected = h.query_polygon(original, h.npix(), 100000)
+  for point in [q, r] {
+    let shape = SphericalPolygon::new([point, b, c], 3)
+    assert_eq(
+      h.query_polygon(shape, h.npix(), 100000).ranges(),
+      expected.ranges(),
+    )
+    assert_eq(axis.separation(point), @math.PI / 2.0)
+  }
+}
+
+///|
+test "two tiny degree offsets combine before rounding a distance to radians" {
+  let g = Grid::new(1)
+  let a = LonLat::degrees(0.0, 0.0)
+  for
+    (k, n) in [
+      (20L, 0L),
+      (21L, 1L),
+      (24L, 1L),
+      (60L, 1L),
+      (61L, 2L),
+      (120L, 3L),
+    ] {
+    let d = k.reinterpret_as_double()
+    let b = LonLat::degrees(-d, d)
+    let r = n.reinterpret_as_double()
+    assert_eq(a.separation(b), r)
+    assert_eq(b.separation(a), r)
+    if n > 0L {
+      let c = Catalog::new(g, [b], 1)
+      assert_eq(c.query_cone(a, 0.0, 1, 5).length(), 0)
+      assert_eq(g.query_disc(b, 0.0, 12, 100).count(), 0)
+      assert_eq(c.query_cone(a, r, 1, 5).length(), 1)
+    }
+  }
+}
+
+///|
+test "a signed radian which falls on a different side cannot borrow the public zero cone" {
+  for (x, y) in [(74.6, 10.0), (247.5, 1.0e-14), (247.5, 10.0), (285.0, 0.0)] {
+    let p = LonLat::degrees(x, y)
+    let q = LonLat::new(p.longitude() - 2.0 * @math.PI, p.latitude())
+    let h = Grid::new(4)
+    let b = LonLatBox::degrees(x, 1.0, -90.0, 90.0)
+    let g = Grid::new(2)
+    let cat = Catalog::new(h, [p, q], 2)
+    let same = p.separation(q) == 0.0
+    assert_eq(p.separation(q), q.separation(p))
+    assert_eq(cat.query_cone(p, 0.0, 2, 128).length(), if same { 2 } else { 1 })
+    if same {
+      assert_eq(b.contains(p), b.contains(q))
+      assert_eq(h.lonlat_to_nested(p), h.lonlat_to_nested(q))
+      assert_eq(
+        g.bilinear_interpolation_weights(p, Ring),
+        g.bilinear_interpolation_weights(q, Ring),
+      )
+    }
+  }
+}
+
+///|
+test "a selected inverse beyond nanodegrees has one distance to a third point" {
+  let origin = LonLat::degrees(-1.0, 2.0)
+  for (x, y) in [(3.0 / 997.0, 0.0), (25.961538461538453, 30.0)] {
+    let a = LonLat::degrees(x, y)
+    let b = LonLat::new(a.longitude(), a.latitude())
+    assert_eq(a.separation(b), 0.0)
+    assert_eq(a.separation(origin), b.separation(origin))
+    assert_eq(a.vector().components(), b.vector().components())
+  }
+}
+
+///|
+test "reversible off-grid meridians agree on edge ownership and zero-cone ties" {
+  let axis = LonLat::degrees(-1.0, 2.0)
+  for
+    (x, y, n, signed) in [
+      (-523.4318181818181, -69.79389373110557, 1024, false),
+      (-303.2608695652174, 73.12688191450309, 512, false),
+      (-227.70833333333331, -70.16502666715499, 1024, true),
+      (-72.15517241379314, 30.0, 1024, true),
+      (102.60000000000002, -52.801853781730614, 1024, true),
+    ] {
+    let g = Grid::new(n)
+    let a = LonLat::degrees(x, y)
+    let b = LonLat::new(a.longitude(), a.latitude())
+    let c = if signed {
+      LonLat::new(a.longitude() - 2.0 * @math.PI, a.latitude())
+    } else {
+      b
+    }
+    let cat = Catalog::new(g, [a, b, c], 3)
+    let box = LonLatBox::degrees(x, 0.25, y, y)
+    let previous = LonLatBox::degrees(x - 0.25, 0.25, y, y)
+    for p in [a, b, c] {
+      assert_eq(a.separation(p), 0.0)
+      assert_eq(g.lonlat_to_nested(a), g.lonlat_to_nested(p))
+      assert_eq(g.lonlat_to_ring(a), g.lonlat_to_ring(p))
+      assert_true(box.contains(p))
+      assert_false(previous.contains(p))
+      assert_eq(axis.separation(a), axis.separation(p))
+      assert_eq(a.vector().components(), p.vector().components())
+      assert_eq(cat.query_cone(p, 0.0, 3, 256).map(h => h.index()), [0, 1, 2])
+    }
+    assert_eq(
+      cat.query_cone(axis, axis.separation(a), 3, 256).map(h => h.index()),
+      [0, 1, 2],
+    )
+  }
+}
+
+///|
+test "a rounded signed grid meridian cannot absorb a raw neighbour through a turn" {
+  let g = Grid::new(8192)
+  for
+    (x, y, first, second) in [
+      (0.0370072865077411, 1.0e-18, 402636993, 402604225),
+      (0.05062136600022615, 0.0, 402637063, 402637064),
+    ] {
+    let p = LonLat::new(x, y)
+    let q = LonLat::new(x - 2.0 * @math.PI, y)
+    assert_eq(p.longitude(), q.longitude())
+    assert_eq(g.lonlat_to_ring(p), first)
+    assert_eq(g.lonlat_to_ring(q), second)
+    assert_true(p.separation(q) > 0.0)
+    assert_eq(p.separation(q), q.separation(p))
+    let cat = Catalog::new(g, [p, q], 2)
+    assert_eq(cat.query_cone(p, 0.0, 2, 512).map(h => h.index()), [0])
+    assert_eq(cat.query_cone(q, 0.0, 2, 512).map(h => h.index()), [1])
+  }
+}
+
+///|
+test "an inverse degree beside a raw equatorial vertex is not the vertex" {
+  let g = Grid::new(8192)
+  for i in [11, 15] {
+    let d = i.to_double() * 90.0 / 8192.0
+    let x = (d.reinterpret_as_int64() - 1L).reinterpret_as_double()
+    let p = LonLat::degrees(x, 0.0)
+    let q = LonLat::new(i.to_double() * @math.PI / 16384.0, 0.0)
+    assert_eq(p.longitude(), q.longitude())
+    assert_eq(g.lonlat_to_ring(p) + 1, g.lonlat_to_ring(q))
+    assert_true(p.separation(q) > 0.0)
+    assert_eq(p.separation(q), q.separation(p))
+    let cat = Catalog::new(g, [p, q], 2)
+    assert_eq(cat.query_cone(q, 0.0, 2, 512).map(h => h.index()), [1])
+  }
+}
+
+///|
+test "signed polar fractions use one pixel in both units at every finer level" {
+  let x = -61.973684210526315
+  for y in [69.0509806793522, -69.0509806793522] {
+    let a = LonLat::degrees(x, y)
+    let b = LonLat::new(deg_to_rad(x), deg_to_rad(y))
+    assert_eq(a.separation(b), 0.0)
+    assert_eq(a.vector().components(), b.vector().components())
+    for level in 9..<14 {
+      let g = Grid::from_level(level)
+      let cat = Catalog::new(g, [a, b], 2)
+      assert_eq(cat.query_cone(a, 0.0, 2, 100).length(), 2)
+      assert_eq(g.lonlat_to_nested(a), g.lonlat_to_nested(b))
+      assert_eq(g.lonlat_to_ring(a), g.lonlat_to_ring(b))
+      assert_eq(cat.occupied_pixels(), 1)
+    }
+  }
+}
+
+///|
+test "a signed polar ring fraction retains identical masked and bright samples" {
+  let x = -61.973684210526315
+  let y = 69.0509806793522
+  let a = LonLat::degrees(x, y)
+  let b = LonLat::new(deg_to_rad(x), deg_to_rad(y))
+  let g = Grid::new(256)
+  for order in [Ring, Nested] {
+    assert_eq(
+      g.bilinear_interpolation_weights(a, order),
+      g.bilinear_interpolation_weights(b, order),
+    )
+  }
+  let map = ScalarMap::filled(g, Ring, Some(0.0), g.npix())
+  for v in [Some(1.0e14), None] {
+    let image = map.with_value(26140, v)
+    assert_eq(image.interpolate_bilinear(a), image.interpolate_bilinear(b))
+  }
+}
+
+///|
+test "a near polar arc cannot exceed the path through the pole" {
+  for sign in [-1.0, 1.0] {
+    let y = sign * 89.999999999
+    let pole = LonLat::degrees(0.0, sign * 90.0)
+    let a = LonLat::degrees(0.0, y)
+    let b = LonLat::degrees(179.8, y)
+    let c = LonLat::degrees(180.0, y)
+    let radius = a.separation(c)
+    assert_true(a.separation(b) < radius)
+    assert_eq(radius, a.separation(pole) + pole.separation(c))
+    for level in 0..<14 {
+      let cat = Catalog::new(Grid::from_level(level), [b, c], 2)
+      assert_eq(cat.query_cone(a, radius, 2, 100).map(h => h.index()), [0, 1])
+    }
+  }
+}
+
+///|
+test "mixed-unit sources in a cap stay inside the path via the pole" {
+  let pi = 3.141592653589793
+  for sign in [-1.0, 1.0] {
+    let a = LonLat::degrees(0.0, sign * 89.999999998)
+    let pole = LonLat::degrees(0.0, sign * 90.0)
+    let lat = sign * 1.570796326742536
+    let b = LonLat::new(179.999 * (pi / 180.0), lat)
+    let c = LonLat::new(pi, lat)
+    let limit = a.separation(pole) + pole.separation(b)
+    assert_eq(a.separation(c), limit)
+    assert_true(a.separation(b) < limit)
+    assert_eq(a.separation(b), b.separation(a))
+    let catalog = Catalog::new(Grid::new(8192), [b, c], 2)
+    assert_eq(catalog.query_cone(a, limit, 2, 100).map(h => h.index()), [0, 1])
+  }
+}
+
+///|
+test "a mixed latitude cone subtracts before rounding polar offsets" {
+  let g = Grid::new(4)
+  for sign in [1.0, -1.0] {
+    let a = LonLat::degrees(0.0, sign * 60.0)
+    let b = LonLat::new(0.0, sign * 1.0471975511953944)
+    // |pi/3 - the binary64 latitude|, evaluated with 65 decimal digits.
+    let expected = 1.2033745505170246e-12
+    for (u, v) in [(a, b), (b, a)] {
+      let cat = Catalog::new(g, [v], 1)
+      let r = u.separation(v)
+      assert_true((r - expected).abs() < 1.0e-27)
+      assert_eq(cat.query_cone(u, 1.203372e-12, 1, 100).length(), 0)
+      assert_eq(cat.query_cone(u, r, 1, 100).length(), 1)
+    }
+  }
+}
+
+///|
+test "a nearby raw latitude is not a reload of the thirty degree ring" {
+  let a = LonLat::degrees(0.0, 30.0)
+  let b = LonLat::new(0.0, 0.5235987755982943)
+  let cat = Catalog::new(Grid::new(4), [b], 1)
+  // Compare with pi/6, not the rounded ring or the rounded input.
+  assert_true((a.separation(b) - 4.609332615103103e-15).abs() < 4.0e-30)
+  assert_eq(cat.query_cone(a, 4.58e-15, 1, 100).length(), 0)
+  assert_eq(cat.query_cone(a, 4.62e-15, 1, 100).length(), 1)
+}
+
+///|
+test "a mixed equatorial cone retains the low word of a degree" {
+  let a = LonLat::degrees(1.0, 0.0)
+  let b = LonLat::new(0.017453292519890903, 0.0)
+  let cat = Catalog::new(Grid::new(4), [b], 1)
+  // |pi/180 - the exact binary64 longitude|.
+  assert_true((a.separation(b) - 5.2392413286678615e-14).abs() < 4.0e-29)
+  assert_eq(cat.query_cone(a, 5.23923e-14, 1, 100).length(), 0)
+  assert_eq(cat.query_cone(a, 5.23925e-14, 1, 100).length(), 1)
+}
+
+///|
+test "a closed polar cone keeps an opposite-hemisphere limiting ring" {
+  let g = Grid::new(2)
+  for (sign, k) in [(1.0, 5), (-1.0, 3)] {
+    let pole = LonLat::degrees(0.0, sign * 90.0)
+    let ring = g.ring_info(k)
+    let radius = 3.141592653589793 / 2.0 - sign * ring.latitude()
+    let before = (radius.reinterpret_as_int64() - 1L).reinterpret_as_double()
+    let selected = g.query_disc(pole, radius, 48, 1000)
+    let outside = g.query_disc(pole, before, 48, 1000)
+    for j in 0..<8 {
+      let i = ring.start() + j
+      assert_eq(pole.separation(g.ring_center(i)), radius)
+      assert_true(selected.contains(i))
+      assert_false(outside.contains(i))
+    }
+  }
+}
+
+///|
+test "a closed cone at sixty or one hundred twenty degrees keeps the exact limb" {
+  let g = Grid::new(8)
+  for sign in [-1.0, 1.0] {
+    let a = LonLat::degrees(0.0, sign * 45.0)
+    // Orthogonal meridians: the dot product is exactly +1/2 or -1/2.
+    // Use the nearest binary64 to each angle and its lower neighbour.
+    for
+      (y, r) in [
+        (sign * 45.0, 1.0471975511965979),
+        (-sign * 45.0, 2.0943951023931957),
+      ] {
+      for x in [-90.0, 90.0] {
+        let b = LonLat::degrees(x, y)
+        for (u, v) in [(a, b), (b, a)] {
+          assert_eq(u.separation(v), r)
+          let cat = Catalog::new(g, [v], 1)
+          let below = (r.reinterpret_as_int64() - 1L).reinterpret_as_double()
+          assert_eq(cat.query_cone(u, below, 1, 100).length(), 0)
+          assert_eq(cat.query_cone(u, r, 1, 100).length(), 1)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a disc crossing zero includes both equidistant polar ring centers" {
+  let g = Grid::new(8)
+  for k in [7, 25] {
+    let ring = g.ring_info(k)
+    let i = ring.start()
+    let j = i + ring.count() - 1
+    let a = g.ring_center(i)
+    let b = g.ring_center(j)
+    let p = LonLat::degrees(0.0, a.latitude_degrees())
+    for
+      c in [
+        p,
+        LonLat::new(0.0, a.latitude()),
+        LonLat::degrees(0.0, a.latitude_degrees() * 0.9921),
+      ] {
+      let r = c.separation(a)
+      assert_eq(r, c.separation(b))
+      let below = (r.reinterpret_as_int64() - 1L).reinterpret_as_double()
+      for (radius, expected) in [(r, true), (below, false)] {
+        let q = g.query_disc(c, radius, 768, 10000)
+        let s = g.search_disc(c, radius, 768, 10000).pixels()
+        for id in [i, j] {
+          assert_eq(q.contains(id), expected)
+          assert_eq(s.contains(g.ring_to_nested(id)), expected)
+        }
+      }
+    }
+  }
+}

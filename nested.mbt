@@ -143,11 +143,34 @@ fn edge_indices(
   tp : Double,
   n : Double,
 ) -> (Bool, Int32, Int32) {
+  // A raw dyadic grid meridian is already exact in the grid's unit.
+  // Inverting it through degrees could displace an equatorial vertex.
+  let phase = point.phase_lon
+  let point = if phase == grid_meridian(phase) {
+    point
+  } else {
+    partition_meridian(point)
+  }
   let radians = edge_radians()
   let half_pi : EdgeValue = { hi: @math.PI / 2.0, lo: 6.123233995736766e-17, }
   let a = match point.lat_deg {
     Some(y) => edge_value(y.abs()).times(radians)
-    None => edge_value(point.lat.abs())
+    None => {
+      // A center often becomes a vertex on a finer grid. Its published
+      // degree latitude and its raw radian must use the same low word of
+      // the projection. Accept only the exact ring, never an adjacent ULP.
+      let r = nearest_ring(point.lat)
+      let y = point.lat.abs()
+      if r > 0 && (try! (try! Grid::new(8192)).ring_info(r)).latitude == y {
+        edge_value(point.latitude_degrees().abs()).times(radians)
+        // Match the sole degree inverse accepted by mixed_latitude. A
+        // rounded degree neighbour may have the very same public radian.
+      } else if reversible_latitude(y) is Some(d) {
+        edge_value(d).times(radians)
+      } else {
+        edge_value(y)
+      }
+    }
   }
   let t = match point.lon_deg {
     Some(x) => {

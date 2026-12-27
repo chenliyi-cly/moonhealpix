@@ -363,3 +363,160 @@ test "when the width is lost on addition, use the same normalized west for both 
   assert_false(b.contains(g.ring_center(4)))
   assert_false(g.query_box(b, 12, 128).contains(4))
 }
+
+///|
+test "signed radian west includes both a ring center and its reconstruction" {
+  for
+    (n, i, west) in [(4, 101, -56.25), (8, 392, -84.375), (16, 1552, -87.1875)] {
+    let b = LonLatBox::new(west * (@math.PI / 180.0), 1.0, -1.0, 1.0)
+    let g = Grid::new(n)
+    let p = g.ring_center(i)
+    let q = LonLat::new(p.longitude(), p.latitude())
+    assert_eq(p, q)
+    assert_true(b.contains(p))
+    assert_true(b.contains(q))
+    assert_true(g.query_box(b, g.npix(), g.npix() * 2).contains(i))
+  }
+}
+
+///|
+test "adjacent degree edges do not split equal radian reconstructions" {
+  for (x, y) in [(247.5, 0.17), (0.45, 0.19), (0.49, 0.17)] {
+    let p = LonLat::degrees(x, y)
+    let q = LonLat::new(p.longitude(), p.latitude())
+    assert_eq(p, q)
+    let dx = (x.reinterpret_as_int64() + 1L).reinterpret_as_double()
+    let dy = (y.reinterpret_as_int64() + 1L).reinterpret_as_double()
+    for r in [p, q] {
+      assert_true(LonLatBox::degrees(0.0, dx, -90.0, 90.0).contains(r))
+      assert_false(LonLatBox::degrees(0.0, 360.0, dy, 90.0).contains(r))
+    }
+  }
+}
+
+///|
+test "a signed radian west also owns non-decimal ring longitudes on reload" {
+  let g = Grid::new(8)
+  for id in [105, 677] {
+    let p = g.ring_center(id)
+    let q = LonLat::new(p.longitude(), p.latitude())
+    let west = (p.longitude_degrees() - 360.0) * (@math.PI / 180.0)
+    let b = LonLatBox::new(west, 1.0, -1.0, 1.0)
+    assert_eq(p.separation(q), 0.0)
+    assert_true(b.contains(p))
+    assert_true(b.contains(q))
+    assert_false(
+      b.contains(
+        LonLat::new(
+          (west.reinterpret_as_int64() + 1L).reinterpret_as_double(),
+          p.latitude(),
+        ),
+      ),
+    )
+  }
+}
+
+///|
+test "a one-bit signed radian partition cannot count a ring center twice" {
+  let g = Grid::new(2)
+  let p = g.ring_center(27)
+  let layer = ScalarMap::filled(g, Ring, None, 48).with_value(27, Some(7.0))
+  for w in [-3.141592653589793 / 8.0, p.longitude()] {
+    let step = if w < 0.0 { -1L } else { 1L }
+    let next = (w.reinterpret_as_int64() + step).reinterpret_as_double()
+    let a = LonLatBox::new(w, next - w, 0.0, 0.0)
+    let b = LonLatBox::new(next, 0.1, 0.0, 0.0)
+    assert_true(a.contains(p))
+    assert_false(b.contains(p))
+    let left = g.query_box(a, 48, 200)
+    let right = g.query_box(b, 48, 200)
+    assert_eq(left.pixels(48), [27])
+    assert_eq(right.count(), 0)
+    let sum = layer.masked(left).summary().map(s => s.sum()).unwrap_or(0.0) +
+      layer.masked(right).summary().map(s => s.sum()).unwrap_or(0.0)
+    assert_eq(sum, 7.0)
+  }
+}
+
+///|
+test "a raw latitude and its exact inverse agree at the adjacent closed edge" {
+  for sign in [-1.0, 1.0] {
+    let y = sign * 84.78899999999987
+    let next = sign * 84.78899999999989
+    let p = LonLat::degrees(0.0, y)
+    let q = LonLat::new(0.0, p.latitude())
+    let r = LonLat::degrees(0.0, next)
+    assert_eq(p.separation(q), 0.0)
+    assert_true(q.separation(r) > 0.0)
+    let line = LonLatBox::degrees(0.0, 360.0, next, next)
+    let cap = LonLatBox::degrees(
+      0.0,
+      360.0,
+      next.min(sign * 90.0),
+      next.max(sign * 90.0),
+    )
+    for region in [line, cap] {
+      assert_false(region.contains(p))
+      assert_false(region.contains(q))
+      assert_true(region.contains(r))
+    }
+    assert_eq(q.latitude_degrees(), y)
+    assert_true(LonLatBox::degrees(0.0, 360.0, y, y).contains(q))
+  }
+}
+
+///|
+test "signed radian samples cross a decimal box edge only once" {
+  for d in [-168.75, -2.46, -82.5, -323.51, -0.01] {
+    let left = LonLatBox::degrees(d - 1.0, 1.0, -1.0, 1.0)
+    let right = LonLatBox::degrees(d, 1.0, -1.0, 1.0)
+    let edge = d * (3.141592653589793 / 180.0)
+    for offset in [3L, 2L, 1L, 0L, -1L, -2L, -3L] {
+      let x = (edge.reinterpret_as_int64() + offset).reinterpret_as_double()
+      let p = LonLat::new(x, 0.0)
+      assert_eq(right.contains(p), x >= edge, msg="edge=\{d} x=\{x}")
+      if d - 1.0 + 1.0 == d {
+        assert_eq(left.contains(p), x < edge)
+      }
+    }
+  }
+}
+
+///|
+test "a coarser turn projection cannot reverse an off-grid partition" {
+  for
+    d in [
+      -6.570000000000101, -35.0800000000001, -31.2000000000001, -16.5100000000001,
+    ] {
+    let box = LonLatBox::degrees(d, 1.0, -1.0, 1.0)
+    let edge = d * (3.141592653589793 / 180.0)
+    let mut inside = false
+    for i in -5..<6 {
+      let r = (edge.reinterpret_as_int64() - i.to_int64()).reinterpret_as_double()
+      let p = LonLat::new(r, 0.0)
+      let q = LonLat::new(p.longitude(), 0.0)
+      let selected = box.contains(p)
+      assert_false(inside && !selected)
+      if p.separation(q) == 0.0 {
+        assert_eq(selected, box.contains(q))
+      }
+      inside = selected
+    }
+    assert_true(inside)
+  }
+}
+
+///|
+test "two exact grid phases use the same recoverable decimal meridian" {
+  let pi = 3.141592653589793
+  for d in [-146.25, -191.25, -236.25, -359.033203125] {
+    let x = d * (pi / 180.0)
+    let p = LonLat::new(x, 0.0)
+    let q = LonLat::new(x + 2.0 * pi, 0.0)
+    assert_eq(p.separation(q), 0.0)
+    for r in [p, q] {
+      assert_true(LonLatBox::degrees(d, 1.0, -1.0, 1.0).contains(r))
+      assert_false(LonLatBox::degrees(d - 1.0, 1.0, -1.0, 1.0).contains(r))
+    }
+  }
+}

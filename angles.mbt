@@ -62,13 +62,47 @@ pub impl @debug.Debug for LonLat with fn to_repr(self) {
 ///|
 fn radians_point(lon : Double, lat : Double) -> LonLat {
   let phase_lon = angle_remainder(lon, 2.0 * @math.PI)
-  {
+  let base : LonLat = {
     lon: positive_phase(phase_lon, 2.0 * @math.PI),
     lat,
     phase_lon,
-    lon_deg: None,
-    lat_deg: None,
+    // Preserve *only* exact public decimal projections. All consumers,
+    // including face ownership and box endpoints, must see the same
+    // input unit for coordinates identified by coord_key.
+    lon_deg: match coord_key(phase_lon, None, true) {
+      (true, d) => Some(d)
+      _ => None
+    },
+    lat_deg: decimal_angle(lat, None),
     ring_count: 0,
+  }
+  // Longitude is independent of latitude. Recover the unique rational
+  // HEALPix meridian also off its own latitude ring, but never infer a
+  // positive meridian by rounding a signed western neighbour through 2π.
+  // A signed fraction may have two degree preimages. Use the same
+  // rational one as meridian_tie, only when it reproduces this branch
+  // exactly and has no conflicting positive or decimal representation.
+  let exact = if base.lon_deg is None &&
+    rational_meridian(phase_lon) is Some(d) &&
+    (
+      phase_lon >= 0.0 ||
+      (
+        degree_units(d) is None &&
+        degree_on_branch(d, false) == d &&
+        meridian_tie(d, phase_lon) == 0.0
+      )
+    ) {
+    { ..base, lon_deg: Some(d), }
+  } else {
+    base
+  }
+  // A negative input without an exact degree key is not a reload:
+  // even a reversible 2*pi shift may land on the positive image of a
+  // different signed meridian. Preserve its original side of the cut.
+  if phase_lon < 0.0 && exact.lon_deg is None {
+    exact
+  } else {
+    restore_knot(exact)
   }
 }
 
@@ -205,13 +239,27 @@ pub fn LonLat::degrees(lon : Double, lat : Double) -> LonLat raise HealpixError 
     None => lon
   }
   let x = canonical_degrees(phase)
-  {
+  let base : LonLat = {
     lon: deg_to_rad(x),
     lat: deg_to_rad(lat),
     phase_lon: deg_to_rad(phase % 360.0),
     lon_deg: Some(phase),
     lat_deg: Some(lat),
     ring_count: 0,
+  }
+  restore_knot(base)
+}
+
+///|
+fn restore_knot(base : LonLat) -> LonLat {
+  // A published ring latitude belongs to the same knot at every
+  // longitude. Converting it again may move it one radian ULP, changing
+  // an exact mask, interpolation or a child pixel on a finer grid.
+  let projected = knot_point(base)
+  if projected.ring_count != 0 && projected.lon == base.lon {
+    { ..projected, ring_count: 0, }
+  } else {
+    { ..base, lat: projected.lat, lat_deg: projected.lat_deg, }
   }
 }
 
@@ -241,8 +289,27 @@ fn published_latitude(lat : Double, degrees : Double?) -> Double {
 }
 
 ///|
+// Invert the same conversion used by the degree constructor. Multiplying
+// by 180 and then dividing by pi can identify a second, adjacent degree
+// as well. A published ring knot always takes priority over the inverse.
+fn reversible_latitude(lat : Double) -> Double? {
+  let d = lat / (@math.PI / 180.0)
+  if deg_to_rad(d) == lat && mixed_latitude(d, lat) == 0.0 {
+    Some(d)
+  } else {
+    None
+  }
+}
+
+///|
 pub fn LonLat::latitude_degrees(self : LonLat) -> Double {
-  published_latitude(self.lat, self.lat_deg)
+  if self.lat_deg is None &&
+    self.ring_count == 0 &&
+    reversible_latitude(self.lat) is Some(d) {
+    d
+  } else {
+    published_latitude(self.lat, self.lat_deg)
+  }
 }
 
 ///|
@@ -253,12 +320,13 @@ pub fn LonLat::vector(self : LonLat) -> Vector {
   if self.lat == -@math.PI / 2.0 {
     return { origin: Some(self), x: 0.0, y: 0.0, z: -1.0, }
   }
-  let c = @math.cos(self.lat)
+  let direction = raw_meridian(metric_point(self))
+  let c = latitude_cos(direction)
   {
     origin: Some(self),
-    x: c * @math.cos(self.phase_lon),
-    y: c * @math.sin(self.phase_lon),
-    z: @math.sin(self.lat),
+    x: c * @math.cos(direction.phase_lon),
+    y: c * @math.sin(direction.phase_lon),
+    z: @math.sin(direction.lat),
   }
 }
 
@@ -417,18 +485,12 @@ fn degree_rotation(u : Double, v : Double, turns : Int32) -> Bool {
   if residual == 0.0 {
     return true
   }
-  if residual.abs() > 1.0e-12 || u.abs() > 720.0 || v.abs() > 720.0 {
-    return false
-  }
-  let mut scale = 1.0
-  while 720.0 * scale < 9007199254740992.0 {
-    let a = @math.round(u * scale)
-    let b = @math.round(v * scale)
-    if a / scale == u && b / scale == v {
-      let diff = (a - b).abs() % (360.0 * scale)
-      return diff == step * scale || diff == (360.0 - step) * scale
-    }
-    scale *= 10.0
+  // Only the documented integer nanodegree grid has decimal
+  // semantics. Finer decimal guesses can turn adjacent binary degree
+  // operands into an exact rotation and erase a real edge tilt.
+  if nanodegree_delta(u, v) is Some(n) {
+    let diff = n.abs() % 360000000000.0
+    return diff == step * 1.0e9 || diff == (360.0 - step) * 1.0e9
   }
   false
 }
@@ -444,7 +506,9 @@ fn exact_rotation(a : LonLat, b : LonLat, turns : Int32) -> Bool {
       let x = principal_phase(a.phase_lon, @math.PI)
       let y = principal_phase(b.phase_lon, @math.PI)
       let residual = rotation_residual(x, y, @math.PI / 2.0)
-      if residual == 0.0 {
+      // Subtracting rounded radians can make an adjacent degree value
+      // look exactly a half turn away. Demand a real inverse in mixed units.
+      if residual == 0.0 && a.lon_deg is None && b.lon_deg is None {
         return true
       }
       if residual.abs() > 1.0e-14 {
@@ -509,12 +573,6 @@ fn degree_on_branch(d : Double, negative : Bool) -> Double {
 }
 
 ///|
-fn mixed_meridian(degrees : Double, radians : Double) -> Bool {
-  let projected = deg_to_rad(degree_on_branch(degrees, radians < 0.0))
-  equal_phase(projected, radians, @math.PI)
-}
-
-///|
 // Give a degree input a single radian image for zero-distance tests.
 // Choosing the sign of the conversion from the *other* argument would
 // connect distinct binary64 radians via an intermediate degree value.
@@ -536,17 +594,22 @@ fn longitude_preimage(r : Double) -> Double {
   if decimal_angle(r, None) is Some(d) {
     return d
   }
-  let d = r / (@math.PI / 180.0)
+  rational_meridian(r).unwrap_or(r / (@math.PI / 180.0))
+}
+
+///|
+fn rational_meridian(r : Double) -> Double? {
   if r == 0.0 {
-    return 0.0
+    return Some(0.0)
   }
+  let d = r / (@math.PI / 180.0)
   let mut x = r.abs() / @math.PI
   let mut prev = 0.0
   let mut q = 1.0
   while q <= 32768.0 {
     let candidate = @math.round(d / 180.0 * q) * 180.0 / q
     if deg_to_rad(candidate) == r {
-      return candidate
+      return Some(candidate)
     }
     let frac = x - @math.floor(x)
     if frac == 0.0 {
@@ -557,13 +620,13 @@ fn longitude_preimage(r : Double) -> Double {
     prev = q
     q = next
   }
-  d
+  None
 }
 
 ///|
 // Only used on an exact mixed projection tie. Retain the offset of an
 // adjacent degree that rounded onto the same binary64 radian.
-fn meridian_tie(d : Double) -> Double {
+fn meridian_tie(d : Double, raw : Double) -> Double {
   let phase = degree_on_branch(d, false)
   let r = deg_to_rad(phase)
   let positive = r + 2.0 * @math.PI
@@ -578,6 +641,23 @@ fn meridian_tie(d : Double) -> Double {
   let selected = box_degree_phase(longitude_preimage(image))
   let source = box_degree_phase(d)
   if source == selected {
+    // The inverse of a dyadic radian grid vertex can be the degree
+    // immediately beside the vertex. Do not identify that neighbour
+    // with the edge through its rounded public projection.
+    if raw == grid_meridian(raw) {
+      let grid = grid_quadrants(raw) * 90.0
+      let offset = grid - degree_on_branch(d, raw < 0.0)
+      if offset != 0.0 && offset.abs() < 180.0 {
+        return deg_to_rad(offset)
+      }
+    }
+    if raw < 0.0 && image >= 0.0 {
+      // A signed radian still on the native path did not match the
+      // signed projection. A rounded full turn alone is not an exact
+      // inverse. Preserve its side relative to the degree meridian.
+      let west = edge_sum(phase, -360.0).times(edge_radians())
+      return edge_value(raw).add(west.neg()).hi
+    }
     return 0.0
   }
   let diff = selected - source
@@ -622,10 +702,61 @@ fn decimal_angle(radians : Double, original : Double?) -> Double? {
 }
 
 ///|
+// Keep the low word of each operand until after removing full or half
+// turns. This is shared by narrow equatorial cones and polygon edges.
+fn precise_arc(a : LonLat, b : LonLat) -> (Double, Double) {
+  fn longitude(p : LonLat) -> EdgeValue {
+    match p.lon_deg {
+      Some(x) => degree_radians_exact(x % 360.0)
+      None => edge_value(p.phase_lon)
+    }
+  }
+  let delta = longitude(b).add(longitude(a).neg())
+  let k = @math.round(delta.hi / @math.PI)
+  let pi : EdgeValue = { hi: @math.PI, lo: 1.2246467991473532e-16, }
+  let r = delta.add(pi.times(edge_value(-k))).hi
+  if k.to_int() % 2 == 0 {
+    (r, @math.PI - r.abs())
+  } else {
+    (if r > 0.0 { r - @math.PI } else { r + @math.PI }, r.abs())
+  }
+}
+
+///|
 // Return the signed shortest arc AND its distance from a half-turn.
 // Compute the latter independently; subtracting a rounded arc from pi
 // loses the tilt of nearly antipodal edges. There is no angular epsilon.
 fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
+  // Use integer half-steps before taking the difference. Even two knots
+  // on the same ring may use different denominators after reloading at
+  // the finest resolution. The cross products fit exactly in binary64.
+  if a.ring_count != 0 || b.ring_count != 0 {
+    let common = a.ring_count.max(b.ring_count)
+    let m = (if a.ring_count == 0 { common } else { a.ring_count }).to_double()
+    let n = (if b.ring_count == 0 { common } else { b.ring_count }).to_double()
+    let i = @math.round(a.longitude_degrees() * m / 180.0)
+    let j = @math.round(b.longitude_degrees() * n / 180.0)
+    // A query center off this latitude can still be on a published
+    // meridian. Require the exact input key, not just a rounded phase.
+    fn matches(p : LonLat, k : Double, count : Double) -> Bool {
+      if p.ring_count != 0 {
+        return true
+      }
+      let d = k * 180.0 / count
+      match p.lon_deg {
+        Some(x) => box_degree_phase(x) == box_degree_phase(d)
+        None => p.phase_lon == deg_to_rad(d)
+      }
+    }
+    if matches(a, i, m) && matches(b, j, n) {
+      let half = m * n
+      let arc = principal_phase(j * m - i * n, half)
+      return (
+        deg_to_rad(arc * 180.0 / half),
+        deg_to_rad((half - arc.abs()) * 180.0 / half),
+      )
+    }
+  }
   let (u, v, half, scale) = match (a.lon_deg, b.lon_deg) {
     // A ring center stores its published positive longitude, while a
     // degree constructor can retain a signed decimal. Use the same
@@ -638,8 +769,28 @@ fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
   let y = principal_phase(v, half)
   if equal_phase(u, v, half) {
     let difference = match (a.lon_deg, b.lon_deg) {
-      (Some(d), None) => meridian_tie(d)
-      (None, Some(d)) => -meridian_tie(d)
+      (Some(d), None) => meridian_tie(d, b.phase_lon)
+      (None, Some(d)) => -meridian_tie(d, a.phase_lon)
+      (None, None) if u != v => {
+        // A reversible binary turn can take a grid meridian to a
+        // neighbour on the other branch. Compare the two offsets from
+        // that meridian, not the rounded principal phases.
+        let du = u - grid_meridian(u)
+        let dv = v - grid_meridian(v)
+        if du == 0.0 || dv == 0.0 {
+          dv - du
+        } else if changes_meridian_order(u.min(v), u.max(v)) {
+          // The signed operands are separated by binary64 2*pi, not
+          // an exact turn. Preserve its low word across the cut.
+          if u < v {
+            -2.4492935982947064e-16
+          } else {
+            2.4492935982947064e-16
+          }
+        } else {
+          0.0
+        }
+      }
       _ => 0.0
     }
     return (difference, @math.PI - difference.abs())
@@ -671,6 +822,22 @@ fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
     )
   }
   let offset = phase_residual(x, y, half)
+  if a.lon_deg is Some(_) && b.lon_deg is Some(_) {
+    // Keep the low word of the subtraction through the conversion. For
+    // example, rounding 1 - 1/3 to degrees first can exclude a point
+    // on a closed 2/3-degree cone by one radian ULP.
+    let diff = edge_sum(y, -x)
+    let arc = if offset > 0.0 {
+      diff.add(edge_value(if x < y { -360.0 } else { 360.0 }))
+    } else {
+      diff
+    }
+    return (arc.times(edge_radians()).hi, offset.abs() * scale)
+  }
+  if (a.lon_deg is Some(_) || b.lon_deg is Some(_)) &&
+    (x - y).abs().min(2.0 * half - (x - y).abs()) <= 0.01 {
+    return precise_arc(a, b)
+  }
   let arc = if offset > 0.0 {
     let gap = half - x.abs() + (half - y.abs())
     if x < y {
@@ -685,24 +852,242 @@ fn longitude_arc(a : LonLat, b : LonLat) -> (Double, Double) {
 }
 
 ///|
+// Published dyadic half-steps are rounded independently on each side
+// of the seam. A shift through 2*pi must not change exact membership.
+fn grid_quadrants(r : Double) -> Double {
+  @math.round(r / (@math.PI / 2.0) * 16384.0) / 16384.0
+}
+
+///|
+fn grid_meridian(r : Double) -> Double {
+  grid_quadrants(r) * (@math.PI / 2.0)
+}
+
+///|
+// A reversible binary turn need not preserve the side of a decimal
+// cut. Compare the two projections of the nearest nanodegree before
+// treating a signed radian as a reload of the positive one.
+fn changes_meridian_order(west : Double, east : Double) -> Bool {
+  let scale = @math.PI / 180.0
+  let n = @math.round(west / scale * 1.0e9)
+  if (west < deg_to_rad(n / 1.0e9)) !=
+    (east < deg_to_rad((n + 360000000000.0) / 1.0e9)) {
+    return true
+  }
+  // A turn to a coarser branch must not move the inverse past
+  // either immediate neighbour in the original signed coordinate.
+  let bits = west.reinterpret_as_int64()
+  let before = (bits + 1L).reinterpret_as_double()
+  let after = (bits - 1L).reinterpret_as_double()
+  let d = east / scale - 360.0
+  // At a rounded tie also check the forward projections. A cut at d
+  // must be open to the west and the next cut must still exclude it.
+  if d >= 0.0 {
+    return true
+  }
+  let adjacent = (d.reinterpret_as_int64() - 1L).reinterpret_as_double()
+  d < before / scale ||
+  d > after / scale ||
+  deg_to_rad(d) > after ||
+  deg_to_rad(adjacent) <= before
+}
+
+///|
+// Map a signed raw remainder to the same raw representative as a full
+// turn alias only if the turn is exactly reversible and its positive
+// image is not already assigned to a published or decimal meridian.
+fn raw_meridian(p : LonLat) -> LonLat {
+  if p.lon_deg is None &&
+    p.phase_lon < 0.0 &&
+    p.lon - 2.0 * @math.PI == p.phase_lon &&
+    (p.phase_lon == grid_meridian(p.phase_lon)) ==
+    (p.lon == grid_meridian(p.lon)) &&
+    (
+      p.lon == grid_meridian(p.lon) ||
+      !changes_meridian_order(p.phase_lon, p.lon)
+    ) &&
+    decimal_angle(p.lon, None) is None &&
+    rational_meridian(p.lon) is None {
+    { ..p, phase_lon: p.lon, }
+  } else {
+    p
+  }
+}
+
+///|
+// Recover the selected inverse for partition decisions and signed
+// dyadic knots. Keep near-antipodal polygon operands in their own unit.
+fn partition_meridian(point : LonLat) -> LonLat {
+  let p = raw_meridian(point)
+  if p.lon_deg is Some(_) {
+    return p
+  }
+  let r = p.phase_lon
+  let d = r / (@math.PI / 180.0)
+  if deg_to_rad(d) == r &&
+    degree_on_branch(box_degree_phase(d), false) == d &&
+    meridian_tie(d, r) == 0.0 {
+    { ..p, lon_deg: Some(d), }
+  } else {
+    p
+  }
+}
+
+///|
+// Geometry uses one representative per direction, independent of the other
+// endpoint. Infer a ring from latitude, but accept it only on an exact
+// match to its published value in the input unit. All coarser latitude
+// rings occur on the finest grid. Never use a tolerance to snap a source.
+fn metric_point(p : LonLat) -> LonLat {
+  let a = knot_point(p)
+  if a.ring_count != 0 {
+    return a
+  }
+  // Outside the decimal and published meridian grids, the selected
+  // inverse denotes the raw radian, not a second high-precision edge.
+  // Only use the inverse when the conversion is exactly reversible.
+  let b = match a.lon_deg {
+    Some(d) if degree_units(d) is None => {
+      let x = degree_on_branch(d, false)
+      let r = deg_to_rad(x)
+      if (r < 0.0 || rational_meridian(r) is None) &&
+        decimal_angle(r, None) is None &&
+        longitude_preimage(r) == x &&
+        box_degree_phase(x) == d &&
+        meridian_tie(d, r) == 0.0 {
+        {
+          ..a,
+          lon: positive_phase(r, 2.0 * @math.PI),
+          phase_lon: r,
+          lon_deg: None,
+        }
+      } else {
+        a
+      }
+    }
+    _ => a
+  }
+  match b.lat_deg {
+    Some(y) if degree_units(y) is None &&
+      b.lat / (@math.PI / 180.0) == y &&
+      decimal_angle(b.lat, None) is None &&
+      mixed_latitude(y, b.lat) == 0.0 => { ..b, lat_deg: None, }
+    _ => b
+  }
+}
+
+///|
+fn knot_point(p : LonLat) -> LonLat {
+  if p.ring_count != 0 {
+    return p
+  }
+  // The constructor has already checked the signed and public phases.
+  // Repeating the projection after a turn would discard a signed ULP.
+  let lon_deg = p.lon_deg
+  let lat_deg = decimal_angle(p.lat, p.lat_deg)
+  // Use the same branch even when the original unit was radians. This
+  // keeps a vector and the low part of a polygon edge independent of
+  // which of two exactly equivalent inputs the caller supplied.
+  let base = match lon_deg {
+    Some(d) => {
+      let phase = box_degree_phase(d)
+      { ..p, phase_lon: deg_to_rad(phase), lon_deg: Some(phase), lat_deg, }
+    }
+    None => { ..p, lat_deg, }
+  }
+  let n = 8192
+  let r = nearest_ring(p.lat)
+  if r < 1 || r > 2 * n {
+    return base
+  }
+  let finest = try! Grid::new(n)
+  let number = if p.lat < 0.0 { 4 * n - r } else { r }
+  let ring = try! finest.ring_info(number)
+  let exact = finest.exact_ring_degrees(number)
+  let same = match p.lat_deg {
+    Some(d) => published_latitude(ring.latitude, exact) == d
+    None => p.lat == ring.latitude
+  }
+  if !same {
+    return base
+  }
+  let knot = { ..base, lat: ring.latitude, lat_deg: exact, }
+  // A coarse center longitude is an integer multiple of half a fine
+  // step. The same denominator works for all its quadrant rotations.
+  let count = ring.count.to_double()
+  let phase = @math.round(p.lon / @math.PI * count)
+  let d = phase * 180.0 / count
+  let x = deg_to_rad(d)
+  let same_lon = match lon_deg {
+    Some(u) => box_degree_phase(u) == box_degree_phase(d)
+    None => p.phase_lon == x
+  }
+  if !same_lon || phase >= 2.0 * count {
+    return knot
+  }
+  { ..knot, lon: x, phase_lon: x, lon_deg: Some(d), ring_count: ring.count, }
+}
+
+///|
+fn nearest_ring(lat : Double) -> Int32 {
+  let n = 8192.0
+  let z = @math.sin(lat.abs())
+  let k = if z > 2.0 / 3.0 {
+    6.0.sqrt() * n * @math.sin((@math.PI / 2.0 - lat.abs()) / 2.0)
+  } else {
+    n * (2.0 - 1.5 * z)
+  }
+  let i = @math.round(k)
+  // Skip a costly inverse lookup away from integer candidates. Even at
+  // nside 8192 this is only a prefilter; acceptance uses exact equality.
+  if (k - i).abs() > 1.0e-7 {
+    0
+  } else {
+    i.to_int()
+  }
+}
+
+///|
+// A short meridian arc and the tilt of a near-antipodal edge use the
+// same residual. Subtract the actual radian before rounding a degree
+// conversion. In particular, two separately rounded colatitudes lose
+// this residual even well away from the pole.
+fn degree_radians_exact(d : Double) -> EdgeValue {
+  let degrees = match degree_units(d) {
+    Some(n) => edge_value(n).divide(1.0e9)
+    None => edge_value(d)
+  }
+  degrees.times(edge_radians())
+}
+
+///|
+// A closed polar disc through a published ring is specified in the
+// grid's own binary radians. Other inputs retain the low word of pi/2.
+fn radian_colatitude(r : Double) -> Double {
+  let k = nearest_ring(r)
+  if k > 0 && (try! (try! Grid::new(8192)).ring_info(k)).latitude == r.abs() {
+    @math.PI / 2.0 - r
+  } else {
+    degree_radians_exact(90.0).add(edge_value(-r)).hi
+  }
+}
+
+///|
 // All supported grids have their latitude knots on the finest grid.
 // A knot, its published degrees and its raw radians must form one class,
 // even if converting those degrees back to radians shifts the last bit.
 fn mixed_latitude(d : Double, r : Double) -> Double {
+  if d.abs() == 90.0 {
+    return if d > 0.0 { radian_colatitude(r) } else { -radian_colatitude(-r) }
+  }
   let delta = deg_to_rad(d) - r
   // This cutoff only skips the inverse ring lookup. It never rounds a
   // small nonzero distance to zero; matches below are bit-exact.
   if delta.abs() > 1.0e-14 {
-    return delta
+    return degree_radians_exact(d).add(edge_value(-r)).hi
   }
   let n = 8192
-  let z = @math.sin(r.abs())
-  let k = if z > 2.0 / 3.0 {
-    6.0.sqrt() * n.to_double() * @math.sin((@math.PI / 2.0 - r.abs()) / 2.0)
-  } else {
-    n.to_double() * (2.0 - 1.5 * z)
-  }
-  let index = @math.round(k).to_int()
+  let index = nearest_ring(r)
   if index > 0 {
     // The northern half maps to indices 1..2*n (0 is the pole).
     let finest = try! Grid::new(n)
@@ -712,7 +1097,7 @@ fn mixed_latitude(d : Double, r : Double) -> Double {
       lat,
       finest.exact_ring_degrees(index).map(y => if r < 0.0 { -y } else { y }),
     )
-    if d == degrees {
+    if d == degrees && (r == lat || delta == 0.0) {
       return lat - r
     }
     if r == lat {
@@ -722,14 +1107,16 @@ fn mixed_latitude(d : Double, r : Double) -> Double {
   if delta == 0.0 {
     deg_to_rad(d - r / (@math.PI / 180.0))
   } else {
-    delta
+    degree_radians_exact(d).add(edge_value(-r)).hi
   }
 }
 
 ///|
 fn latitude_offset(a : LonLat, b : LonLat, sum : Bool) -> Double {
   let y = if sum { -b.lat } else { b.lat }
-  match (decimal_angle(a.lat, a.lat_deg), decimal_angle(b.lat, b.lat_deg)) {
+  let x_deg = decimal_angle(a.lat, a.lat_deg)
+  let y_deg = decimal_angle(b.lat, b.lat_deg)
+  match (x_deg, y_deg) {
     (Some(x), Some(y)) => {
       let z = if sum { -y } else { y }
       if nanodegree_delta(x, z) is Some(d) {
@@ -745,15 +1132,57 @@ fn latitude_offset(a : LonLat, b : LonLat, sum : Bool) -> Double {
 }
 
 ///|
+// Use the same polar distance as latitude_offset. Subtracting a binary
+// approximation of a nanodegree latitude directly from 90 loses several
+// significant digits, changing even the side of a nearly antipodal edge.
+fn polar_offset(p : LonLat) -> Double {
+  match p.lat_deg {
+    Some(y) =>
+      match nanodegree_delta(90.0, y.abs()) {
+        Some(d) => deg_to_rad(d / 1.0e9)
+        None => deg_to_rad(90.0 - y.abs())
+      }
+    None => radian_colatitude(p.lat.abs())
+  }
+}
+
+///|
 fn latitude_cos(point : LonLat) -> Double {
-  match point.lat_deg {
-    Some(y) if y.abs() > 45.0 => @math.sin(deg_to_rad(90.0 - y.abs()))
-    _ => @math.cos(point.lat)
+  if point.lat.abs() > @math.PI / 4.0 {
+    @math.sin(polar_offset(point))
+  } else {
+    @math.cos(point.lat)
+  }
+}
+
+///|
+// When both components can be subnormal, conversion to radians must
+// follow rescaling. Rounding each component first can erase a nonzero
+// diagonal. Outside the origin retain the existing signed arc (including
+// its wrap and exact meridian handling).
+fn scaled_tiny_offset(
+  a : Double,
+  ad : Double?,
+  b : Double,
+  bd : Double?,
+  offset : Double,
+  factor : Double,
+) -> Double {
+  if a.abs() > 1.0e-280 || b.abs() > 1.0e-280 {
+    return offset * factor
+  }
+  match (ad, bd) {
+    (Some(x), Some(y)) => deg_to_rad((x - y) * factor)
+    (Some(x), None) => deg_to_rad(x * factor) - b * factor
+    (None, Some(y)) => a * factor - deg_to_rad(y * factor)
+    _ => (a - b) * factor
   }
 }
 
 ///|
 pub fn LonLat::separation(self : LonLat, other : LonLat) -> Double {
+  let self = raw_meridian(metric_point(self))
+  let other = raw_meridian(metric_point(other))
   // A pole has no preferred longitude. Keep limiting rings and meridians
   // exact rather than recomputing their distances via three trig products.
   let half_pi = @math.PI / 2.0
@@ -763,6 +1192,26 @@ pub fn LonLat::separation(self : LonLat, other : LonLat) -> Double {
   }
   let (arc, opposite) = longitude_arc(self, other)
   let lon = arc.abs()
+  if lat < 1.0e-300 && lon < 1.0e-300 {
+    let k = 1.3407807929942597e154 // 2^512
+    let dx = scaled_tiny_offset(
+      self.phase_lon,
+      self.lon_deg,
+      other.phase_lon,
+      other.lon_deg,
+      lon,
+      k,
+    )
+    let dy = scaled_tiny_offset(
+      self.lat,
+      self.lat_deg,
+      other.lat,
+      other.lat_deg,
+      lat,
+      k,
+    )
+    return @math.hypot(dx * latitude_cos(self), dy) / k
+  }
   if lon == 0.0 {
     return lat
   }
@@ -785,11 +1234,38 @@ pub fn LonLat::separation(self : LonLat, other : LonLat) -> Double {
       (Some(y), Some(z)) if (y < 0.0) == (z < 0.0) =>
         deg_to_rad(90.0 - y.abs() + (90.0 - z.abs()))
       (Some(y), Some(z)) => deg_to_rad(180.0 - (y + z).abs())
+      _ if (self.lat < 0.0) == (other.lat < 0.0) =>
+        polar_offset(self) + polar_offset(other)
       _ => @math.PI - (self.lat + other.lat).abs()
     }
   }
-  if lon == half_pi && (self.lat == 0.0 || other.lat == 0.0) {
-    return half_pi
+  if lon == half_pi {
+    if self.lat == 0.0 || other.lat == 0.0 {
+      return half_pi
+    }
+    // Orthogonal meridians: only the axial components contribute to
+    // the dot product. Avoid the two rounded square roots of cos(lat).
+    // Near either end of acos use a directly evaluated cross product.
+    // For complementary absolute latitudes, sin(a) sin(b) is
+    // cos(|a|-|b|)/2 in magnitude. This also keeps both signs of
+    // the 60/120 degree case exact before the inverse cosine.
+    let same = (self.lat < 0.0) == (other.lat < 0.0)
+    let dot = if latitude_offset(self, other, same).abs() == half_pi {
+      (if same { 0.5 } else { -0.5 }) *
+      @math.cos(self.lat.abs() - other.lat.abs())
+    } else {
+      @math.sin(self.lat) * @math.sin(other.lat)
+    }
+    if dot.abs() <= 0.75 {
+      return @math.acos(dot)
+    }
+    let x = latitude_cos(self)
+    let y = latitude_cos(other)
+    let sine = @math.hypot(
+      x.max(y),
+      y.min(x) * @math.sin(self.lat.abs().min(other.lat.abs())),
+    )
+    return @math.atan2(sine, dot)
   }
   // Compute both half-chords directly. Neither a tiny distance nor its
   // antipodal complement is obtained by subtracting two near-unit vectors.

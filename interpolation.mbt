@@ -55,17 +55,17 @@ fn interpolation_anchor(
 }
 
 ///|
-// Compare in the input unit: adjacent degree values can round to identical
+// Compare in the key's unit: adjacent degree values can round to identical
 // radians. In the equatorial belt sin(lat) = 2(2n - r)/(3n), so the knots
 // with sine +/-1/2 are exactly +/-30 degrees, not a rounded asin round trip.
 fn interpolation_latitude_delta(
   grid : Grid,
-  point : LonLat,
+  latitude : (Bool, Double),
   ring : RingInfo,
 ) -> Double {
-  match point.lat_deg {
-    None => point.lat - ring.latitude
-    Some(lat) =>
+  match latitude {
+    (false, lat) => lat - ring.latitude
+    (true, lat) =>
       lat -
       published_latitude(ring.latitude, grid.exact_ring_degrees(ring.number))
   }
@@ -73,23 +73,35 @@ fn interpolation_latitude_delta(
 
 ///|
 fn interpolation_longitude_delta(
-  point : LonLat,
+  longitude : (Bool, Double),
   ring : RingInfo,
   position : Int32,
 ) -> Double {
-  let (x, period) = match point.lon_deg {
-    None => (point.phase_lon, 2.0 * @math.PI)
-    Some(lon) => (lon % 360.0, 360.0)
-  }
+  let (degrees, x) = longitude
+  let period = if degrees { 360.0 } else { 2.0 * @math.PI }
   fn knot(i : Int32) -> Double {
-    match point.lon_deg {
-      Some(_) => ring.center_degrees(i)
-      None => ring.center_longitude(i)
+    if degrees {
+      ring.center_degrees(i)
+    } else {
+      ring.center_longitude(i)
     }
   }
-  // Shift the integer phase, not the rounded longitude. A western knot
-  // just below a full turn then has the same precision as its eastern twin.
   let center = knot(position)
+  // Compare western degree keys with the key of the published knot.
+  // Rounding a negative polar fraction separately can move the knot by
+  // an ulp, changing even which zero-weight neighbor is returned.
+  if degrees && x < 0.0 {
+    if center > 180.0 {
+      return x - box_degree_phase(center)
+    }
+    // Across zero, reflect the same rounded endpoint on both sides of
+    // the seam. Otherwise a tiny western offset can tilt a symmetric pair.
+    if position == 0 && center > 0.0 {
+      return x + box_degree_phase(ring.center_degrees(ring.count - 1))
+    }
+  }
+  // For the eastern approach, shift the integer phase rather than the
+  // rounded longitude to give the western knot its eastern twin's precision.
   let delta = if x - center < -period / 2.0 {
     x - knot(position - ring.count)
   } else {
@@ -98,7 +110,7 @@ fn interpolation_longitude_delta(
   if delta > period / 2.0 {
     x - period - center
   } else if delta < -period / 2.0 {
-    // A negative degree remainder can itself be nearly a full turn west.
+    // A negative radian remainder can itself be nearly a full turn west.
     x + period - knot(position - ring.count)
   } else {
     delta
@@ -135,18 +147,46 @@ fn interpolation_weight(
 fn interpolation_ring_pair(
   ring : RingInfo,
   pixel : Int32,
-  point : LonLat,
+  longitude : (Bool, Double),
   y : Double,
   height : Double,
 ) -> (Int32, Int32, Double, Double) {
   let position = pixel - ring.start
-  let a = interpolation_longitude_delta(point, ring, position)
+  let a = interpolation_longitude_delta(longitude, ring, position)
   let direction = if a < 0.0 { -1 } else { 1 }
   let next = modulo(position + direction, ring.count)
-  let b = interpolation_longitude_delta(point, ring, next)
+  let b = interpolation_longitude_delta(longitude, ring, next)
   // A rounded projection at a vertex can start one pixel too far away.
   if interpolation_same_side(a, b) {
-    return interpolation_ring_pair(ring, ring.start + next, point, y, height)
+    return interpolation_ring_pair(
+      ring,
+      ring.start + next,
+      longitude,
+      y,
+      height,
+    )
+  }
+  // The midpoint is itself a rational half-step. Subtracting the two
+  // independently rounded centers can bias even an exact midpoint.
+  // In the middle half, measure from its own published phase instead;
+  // keep the endpoint differences near knots for tiny nonzero weights.
+  if a.abs().max(b.abs()) <= 3.0 * a.abs().min(b.abs()) {
+    let first = if ring.first_longitude == 0.0 { 0 } else { 1 }
+    let phase = modulo(2 * position + first + direction, 2 * ring.count)
+    let mid = phase.to_double() * 180.0 / ring.count.to_double()
+    let (degrees, x) = longitude
+    let center = if degrees { box_degree_phase(mid) } else { deg_to_rad(mid) }
+    let half = if degrees { 180.0 } else { @math.PI }
+    let delta = principal_phase(
+      principal_phase(x, half) - principal_phase(center, half),
+      half,
+    )
+    let shift = direction.to_double() *
+      delta /
+      (2.0 * half / ring.count.to_double())
+    let w0 = interpolation_weight(0.5 - shift, 1.0, y, height)
+    let w1 = interpolation_weight(0.5 + shift, 1.0, y, height)
+    return (pixel, ring.start + next, w0, w1)
   }
   let width = a.abs() + b.abs()
   let w0 = interpolation_weight(b.abs(), width, y, height)
@@ -186,9 +226,21 @@ pub fn Grid::bilinear_interpolation_weights(
   point : LonLat,
   ordering : Ordering,
 ) -> (Array[Int32], Array[Double]) raise HealpixError {
+  let point = raw_meridian(metric_point(point))
   let mut anchor = interpolation_anchor(self, point)
   let mut ring = self.pixel_ring(anchor)
-  let mut delta = interpolation_latitude_delta(self, point, ring)
+  // At the nonzero exact degree rings, use a reversible degree
+  // preimage to measure the displacement in the knot's own unit.
+  // Elsewhere retain the common metric coordinate, including near zero.
+  let latitude = if self.exact_ring_degrees(ring.number) is Some(y) &&
+    y != 0.0 &&
+    point.lat_deg is None &&
+    reversible_latitude(point.lat) is Some(d) {
+    (true, d)
+  } else {
+    coord_key(point.lat, point.lat_deg, false)
+  }
+  let mut delta = interpolation_latitude_delta(self, latitude, ring)
   let step = if delta > 0.0 { -1 } else { 1 }
   let mut adjacent : (RingInfo, Double)? = None
   // Keep the projected anchor for ties, but never extrapolate from two
@@ -196,7 +248,7 @@ pub fn Grid::bilinear_interpolation_weights(
   // can disappear in the projection's equatorial offset.
   while ring.number + step >= 1 && ring.number + step <= self.ring_count() {
     let other = self.ring_info(ring.number + step)
-    let d = interpolation_latitude_delta(self, point, other)
+    let d = interpolation_latitude_delta(self, latitude, other)
     if !interpolation_same_side(delta, d) {
       adjacent = Some((other, d))
       break
@@ -208,20 +260,37 @@ pub fn Grid::bilinear_interpolation_weights(
   let y0 = match adjacent {
     Some((_, d)) => d.abs()
     None =>
-      match point.lat_deg {
-        Some(lat) => 90.0 - lat.abs()
-        None => @math.PI / 2.0 - point.lat.abs()
+      match latitude {
+        (true, lat) => 90.0 - lat.abs()
+        (false, lat) => @math.PI / 2.0 - lat.abs()
       }
   }
   let y1 = delta.abs()
   let height = y0 + y1
+  // For a signed western approach to an exact binary degree knot,
+  // recover the reversible signed inverse before taking the difference.
+  // At the zero meridian the raw offset already is that difference.
+  // Fractional polar knots must keep the common metric representative:
+  // their two branches can round to opposite sides of a knot.
+  fn dyadic(r : RingInfo) -> Bool {
+    (r.count & (r.count - 1)) == 0
+  }
+  let key = if point.phase_lon < 0.0 &&
+    point.phase_lon.abs() >= ring.longitude_step() / 2.0 &&
+    dyadic(ring) &&
+    (adjacent is None || (adjacent is Some((other, _)) && dyadic(other))) {
+    partition_meridian(point)
+  } else {
+    point
+  }
+  let longitude = coord_key(key.phase_lon, key.lon_deg, true)
   let (first, second, w0, w1) = interpolation_ring_pair(
-    ring, anchor, point, y0, height,
+    ring, anchor, longitude, y0, height,
   )
   let (third, fourth, weights) = if adjacent is Some((other, _)) {
     let pixel = interpolation_ring_pixel(self, other, point)
     let (third, fourth, w2, w3) = interpolation_ring_pair(
-      other, pixel, point, y1, height,
+      other, pixel, longitude, y1, height,
     )
     (third, fourth, [w0, w1, w2, w3])
   } else {

@@ -446,3 +446,245 @@ test "radian weights use the supplied western displacement before wrapping" {
     assert_eq(boundary_weight(p, w, 55), x / (@math.PI / 8.0))
   }
 }
+
+///|
+test "equal longitude inputs cancel opposite RING samples exactly" {
+  let g = Grid::new(2)
+  let p = LonLat::degrees(225.0, 0.0)
+  let q = LonLat::new(p.longitude(), p.latitude())
+  assert_eq(p, q)
+  let map = ScalarMap::filled(g, Ring, Some(0.0), g.npix())
+    .with_value(24, Some(1.0e16))
+    .with_value(25, Some(-1.0e16))
+  for order in [Ring, Nested] {
+    let layer = map.reorder(order)
+    assert_eq(layer.interpolate_bilinear(p), Some(0.0))
+    assert_eq(layer.interpolate_bilinear(q), Some(0.0))
+    // Neither adjacent binary64 longitude is another midpoint.
+    for step in [-1L, 1L] {
+      let d = (225.0.reinterpret_as_int64() + step).reinterpret_as_double()
+      let r = (q.longitude().reinterpret_as_int64() + step).reinterpret_as_double()
+      for pt in [LonLat::degrees(d, 0.0), LonLat::new(r, 0.0)] {
+        let value = layer.interpolate_bilinear(pt).unwrap()
+        assert_true(if step < 0L { value > 0.0 } else { value < 0.0 })
+      }
+    }
+    let (pixels, weights) = g.bilinear_interpolation_weights(q, order)
+    for id in [24, 25] {
+      assert_eq(
+        boundary_weight(pixels, weights, g.convert(id, Ring, order)),
+        0.5,
+      )
+    }
+  }
+}
+
+///|
+test "equal degree and radian inputs give identical ordered bilinear stencils" {
+  for level = 0; level <= 13; level = level + 1 {
+    let g = Grid::from_level(level)
+    for lon in [0.0, 17.125, 225.0, -23.75, 359.99, 711.123456789, -1.0e-9] {
+      for lat in [0.0, 30.0, -37.25, 12.345678901, -89.99, 89.999999999, 90.0] {
+        let p = LonLat::degrees(lon, lat)
+        let q = LonLat::new(p.longitude(), p.latitude())
+        assert_eq(p, q)
+        for order in [Ring, Nested] {
+          let (ids, weights) = g.bilinear_interpolation_weights(p, order)
+          let (other, actual) = g.bilinear_interpolation_weights(q, order)
+          // Strict missing propagation observes even the zero-weight slots.
+          assert_eq(other, ids)
+          assert_eq(actual, weights)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "equivalent western phases use the published polar knot and the same missing slots" {
+  let g = Grid::new(8)
+  let ring = g.ring_info(7)
+  let id = ring.start() + 20
+  // Rounding the negative rational directly differs from subtracting a
+  // turn from the published positive longitude by one bit.
+  let lon = g.ring_center(id).longitude_degrees()
+  let p = LonLat::degrees(lon, 48.0)
+  let q = LonLat::degrees(lon - 360.0, 48.0)
+  assert_eq(p, q)
+  let (pixels, weights) = g.bilinear_interpolation_weights(p, Ring)
+  let (other, actual) = g.bilinear_interpolation_weights(q, Ring)
+  assert_eq(other, pixels)
+  assert_eq(actual, weights)
+  let (_, center) = g.bilinear_interpolation_weights(g.ring_center(id), Ring)
+  assert_eq(center, [1.0, 0.0, 0.0, 0.0])
+  let map = ScalarMap::filled(g, Ring, Some(1.0), g.npix())
+  for pixel in pixels {
+    let missing = map.with_value(pixel, None)
+    assert_eq(missing.interpolate_bilinear(p), None)
+    assert_eq(missing.interpolate_bilinear(q), None)
+  }
+}
+
+///|
+test "one ulp on either side of a western knot stays in its original unit" {
+  let g = Grid::new(2)
+  let center = g.ring_center(25)
+  let lon = center.longitude_degrees()
+  let rad = center.longitude()
+  for step in [-1L, 1L] {
+    let d = (lon.reinterpret_as_int64() + step).reinterpret_as_double()
+    let r = (rad.reinterpret_as_int64() + step).reinterpret_as_double()
+    let p = LonLat::degrees(d, 0.0)
+    if step > 0L {
+      // The next degree value still projects to exactly the same radian.
+      assert_eq(p.longitude(), rad)
+    }
+    let neighbor = if step < 0L { 24 } else { 26 }
+    for
+      (point, fraction) in [
+        (p, (d - lon).abs() / 45.0),
+        (LonLat::new(r, 0.0), (r - rad).abs() / (@math.PI / 4.0)),
+      ] {
+      assert_true(point != center)
+      let (ids, w) = g.bilinear_interpolation_weights(point, Ring)
+      let value = boundary_weight(ids, w, neighbor)
+      assert_true((value / fraction - 1.0).abs() < 2.0e-15)
+    }
+  }
+}
+
+///|
+test "a signed approach to zero does not unbalance a polar ring across the seam" {
+  let g = Grid::new(8)
+  let ring = g.ring_info(7)
+  let lat = g.ring_center(ring.start()).latitude_degrees()
+  // +/-45/7 degrees straddle the seam. The displacement is too small
+  // to change either distance, unlike rounding just the western knot.
+  for x in [-1.0e-17, 0.0, 1.0e-17] {
+    let (ids, w) = g.bilinear_interpolation_weights(
+      LonLat::degrees(x, lat),
+      Ring,
+    )
+    for id in [ring.start(), ring.start() + ring.count() - 1] {
+      assert_eq(boundary_weight(ids, w, id), 0.5)
+    }
+  }
+}
+
+///|
+test "a published latitude denotes the same ring at all interpolation levels" {
+  let g = Grid::new(4)
+  for id in [0, 1, 188, 189] {
+    let p = g.ring_center(id)
+    let d = LonLat::degrees(p.longitude_degrees(), p.latitude_degrees())
+    let bounds = LonLatBox::new(p.longitude(), 1.0, p.latitude(), p.latitude())
+    assert_true(bounds.contains(d))
+    for level in 0..<14 {
+      let h = Grid::from_level(level)
+      assert_eq(
+        h.bilinear_interpolation_weights(p, Ring),
+        h.bilinear_interpolation_weights(d, Ring),
+      )
+    }
+  }
+}
+
+///|
+test "the same missing child masks every copy of a polar parent center" {
+  let g = Grid::new(8)
+  let p = Grid::new(4).ring_center(189)
+  let map = ScalarMap::filled(g, Ring, Some(1.0), g.npix()).with_value(
+    748,
+    None,
+  )
+  let d = LonLat::degrees(p.longitude_degrees(), p.latitude_degrees())
+  assert_eq(map.interpolate_bilinear(p), None)
+  assert_eq(map.interpolate_bilinear(d), None)
+}
+
+///|
+test "a reversible raw meridian uses the same four mask slots across a turn" {
+  let x = 0.01687378866674205
+  for n in [8, 1024, 8192] {
+    let g = Grid::new(n)
+    for y in [0.0, 1.0e-18, -0.97] {
+      let p = LonLat::new(x, y)
+      let q = LonLat::new(x - 2.0 * @math.PI, y)
+      assert_eq(p.separation(q), 0.0)
+      for order in [Ring, Nested] {
+        assert_eq(
+          g.bilinear_interpolation_weights(p, order),
+          g.bilinear_interpolation_weights(q, order),
+        )
+      }
+    }
+  }
+}
+
+///|
+test "a signed inverse beside a polar knot keeps its nonzero neighbour" {
+  let g = Grid::new(8)
+  let x = -6.42857142857143
+  let a = LonLat::degrees(x, 45.0)
+  let b = LonLat::new(x * (3.141592653589793 / 180.0), 3.141592653589793 / 4.0)
+  assert_eq(a.separation(b), 0.0)
+  let map = ScalarMap::filled(g, Ring, Some(1.0), g.npix())
+  for order in [Ring, Nested] {
+    assert_eq(
+      g.bilinear_interpolation_weights(a, order),
+      g.bilinear_interpolation_weights(b, order),
+    )
+    for id in [84, 110] {
+      for value in [None, Some(1.0e16)] {
+        let image = map.with_value(id, value).reorder(order)
+        assert_eq(image.interpolate_bilinear(a), image.interpolate_bilinear(b))
+      }
+    }
+  }
+}
+
+///|
+test "the same latitude between fine polar rings uses a single row fraction" {
+  let g = Grid::new(8192)
+  for sign in [-1.0, 1.0] {
+    let a = LonLat::degrees(0.0, sign * 78.48218247905945)
+    let b = LonLat::new(0.0, a.latitude())
+    assert_eq(a.separation(b), 0.0)
+    for order in [Ring, Nested] {
+      assert_eq(
+        g.bilinear_interpolation_weights(a, order),
+        g.bilinear_interpolation_weights(b, order),
+      )
+    }
+  }
+}
+
+///|
+test "polar ring midpoint cancels equal and opposite data without snapping neighbours" {
+  let g = Grid::new(32)
+  let y = g.ring_center(846).latitude_degrees()
+  let p = LonLat::degrees(30.0, y)
+  let q = LonLat::new(p.longitude(), p.latitude())
+  let m = ScalarMap::filled(g, Ring, Some(0.0), g.npix())
+    .with_value(846, Some(1.0e16))
+    .with_value(847, Some(-1.0e16))
+  for order in [Ring, Nested] {
+    let layer = m.reorder(order)
+    for pt in [p, q] {
+      let (ids, w) = g.bilinear_interpolation_weights(pt, order)
+      for i, id in ids {
+        let k = g.convert(id, order, Ring)
+        assert_eq(w[i], if k == 846 || k == 847 { 0.5 } else { 0.0 })
+      }
+      assert_eq(layer.interpolate_bilinear(pt), Some(0.0))
+    }
+    for step in [-1L, 1L] {
+      let x = (30.0.reinterpret_as_int64() + step).reinterpret_as_double()
+      let r = (q.longitude().reinterpret_as_int64() + step).reinterpret_as_double()
+      for pt in [LonLat::degrees(x, y), LonLat::new(r, q.latitude())] {
+        let value = layer.interpolate_bilinear(pt).unwrap()
+        assert_true(if step < 0L { value > 0.0 } else { value < 0.0 })
+      }
+    }
+  }
+}

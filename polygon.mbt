@@ -14,48 +14,27 @@ struct SphericalPolygon {
 // Preserve exact rotations and the shared native grid for two degrees.
 fn polygon_arc(a : LonLat, b : LonLat) -> (Double, Double) {
   let (d, gap) = longitude_arc(a, b)
+  // When a half turn is unresolved at the precision of the two
+  // projections, use reversible degree keys if both exist. Subtract
+  // the keys, never snap the residual to zero: even a one-bit change
+  // on the smaller operand can switch the pole to the other side.
+  if gap <= 2.0 * @math.PI * 2.220446049250313e-16 &&
+    (a.lon_deg is None || b.lon_deg is None) {
+    let u = partition_meridian(a)
+    let v = partition_meridian(b)
+    if u.lon_deg is Some(_) && v.lon_deg is Some(_) {
+      return longitude_arc(u, v)
+    }
+  }
   if (a.lon_deg is Some(_) && b.lon_deg is Some(_)) ||
     d == 0.0 ||
-    gap == 0.0 ||
+    // Two projected radians can subtract to exactly pi even though the
+    // native inputs lie on opposite sides of that rounded half turn.
+    (gap == 0.0 && exact_rotation(a, b, 2)) ||
     d.abs().min(gap) > 0.01 {
     return (d, gap)
   }
-  fn longitude(p : LonLat) -> EdgeValue {
-    match p.lon_deg {
-      Some(x) => edge_value(x % 360.0).times(edge_radians())
-      None => edge_value(p.phase_lon)
-    }
-  }
-  let delta = longitude(b).add(longitude(a).neg())
-  let k = @math.round(delta.hi / @math.PI)
-  let pi : EdgeValue = { hi: @math.PI, lo: 1.2246467991473532e-16, }
-  let r = delta.add(pi.times(edge_value(-k))).hi
-  if k.to_int() % 2 == 0 {
-    (r, @math.PI - r.abs())
-  } else {
-    (if r > 0.0 { r - @math.PI } else { r + @math.PI }, r.abs())
-  }
-}
-
-///|
-fn polygon_latitude(a : LonLat, b : LonLat, sum : Bool) -> Double {
-  let diff = latitude_offset(a, b, sum)
-  if diff == 0.0 || diff.abs() > 0.01 {
-    return diff
-  }
-  match (a.lat_deg, b.lat_deg) {
-    (Some(_), Some(_)) => diff
-    (None, None) => if sum { a.lat + b.lat } else { a.lat - b.lat }
-    _ => {
-      fn radians(p : LonLat) -> EdgeValue {
-        match p.lat_deg {
-          Some(x) => edge_value(x).times(edge_radians())
-          None => edge_value(p.lat)
-        }
-      }
-      radians(a).add(if sum { radians(b) } else { radians(b).neg() }).hi
-    }
-  }
+  precise_arc(a, b)
 }
 
 ///|
@@ -90,9 +69,9 @@ fn edge_normal(a : LonLat, b : LonLat) -> Vector raise HealpixError {
   let sa = @math.sin(a.lat)
   let sb = @math.sin(b.lat)
   let (sum_sin, diff_sin) = if (a.lat < 0.0) == (b.lat < 0.0) {
-    (sa * cb + ca * sb, @math.sin(polygon_latitude(a, b, false)))
+    (sa * cb + ca * sb, @math.sin(latitude_offset(a, b, false)))
   } else {
-    (@math.sin(polygon_latitude(a, b, true)), sa * cb - ca * sb)
+    (@math.sin(latitude_offset(a, b, true)), sa * cb - ca * sb)
   }
   let x = -sh * sum_sin
   let y = ch * diff_sin
@@ -112,7 +91,33 @@ pub fn SphericalPolygon::new(
   if vertices.length() < 3 || vertices.length() > 4096 {
     raise InvalidData
   }
-  let vs = vertices.map(p => p.vector())
+  // Keep signed native operands for the compensated edge residual.
+  // Replacing a negative radian by its binary64 full-turn alias here
+  // would inject the low word of 2*pi into near-antipodal edges.
+  // Use the same reversible coordinate keys as the distance function.
+  // polygon_arc restores the degree operands of unresolved half turns.
+  let points = vertices.map(p => {
+    let a = metric_point(p)
+    // A short binary degree pair can also be an exact inverse of two
+    // radians. Keep that pair on its native grid, including after a
+    // round trip. Require both significands to fit in the 44 bits left
+    // after reserving nine for a full turn; never round to this grid.
+    fn short(x : Double) -> Bool {
+      (x.reinterpret_as_int64() & 511L) == 0L
+    }
+    let b = partition_meridian(a)
+    if b.lon_deg is Some(x) && short(x) {
+      let y = match b.lat_deg {
+        Some(_) => b.lat_deg
+        None => reversible_latitude(b.lat)
+      }
+      if y is Some(d) && short(d) {
+        return { ..b, lat_deg: y, }
+      }
+    }
+    a
+  })
+  let vs = points.map(p => p.vector())
   let mut sx = 0.0
   let mut sy = 0.0
   let mut sz = 0.0
@@ -141,7 +146,7 @@ pub fn SphericalPolygon::new(
     if length < 1.0e-12 || length > @math.PI - 1.0e-12 {
       raise InvalidData
     }
-    let n = edge_normal(vertices[i], vertices[(i + 1) % vs.length()])
+    let n = edge_normal(points[i], points[(i + 1) % vs.length()])
     let side = n.dot(middle)
     if side.abs() <= 1.0e-14 {
       raise InvalidData

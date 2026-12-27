@@ -1128,3 +1128,107 @@ test "FITS barycentric time reference positions use three significant letters" {
     })
   }
 }
+
+///|
+test "a spatial MOC cannot relabel its unique integer column as a time axis" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("29/1", l)
+  for uniq in [true, false] {
+    let data = m.to_fits(l, nuniq=uniq)
+    for
+      (key, value) in [
+        ("TCTYP1", "'TIME'"),
+        ("TCTY1", "'TCB'"),
+        ("TCTYP1", "'UTC'"),
+        ("TTYPE1", "'TiMe'"),
+      ] {
+      let axis = moc2_card(
+        data,
+        if key == "TTYPE1" {
+          9
+        } else {
+          15
+        },
+        key,
+        value,
+      )
+      moc2_reject(() => Moc2::from_fits(axis, l))
+    }
+    let stamp = moc2_card(data, 15, "TIMESYS", "'UTC'")
+    assert_true(Moc2::from_fits(stamp, l).equals(m))
+  }
+}
+
+///|
+test "FITS time coordinate algorithms do not turn an index into a clock" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("29/1", l)
+  for uniq in [true, false] {
+    let data = m.to_fits(l, nuniq=uniq)
+    for value in ["'TIME-LOG'", "'UTC--TAB'", "'TT---LOG'", "'TCB--LOG'"] {
+      let axis = moc2_card(data, 15, "TCTYP1", value)
+      let reference = moc2_card(axis, 16, "TCRVL1", "1.0")
+      let clock = moc2_card(reference, 17, "TCUNI1", "'s'")
+      moc2_reject(() => Moc2::from_fits(clock, l))
+    }
+  }
+}
+
+///|
+test "FITS singleton arrays cannot declare a primary vector WCS" {
+  let l = MocLimits::default()
+  for
+    (text, uniq, slot) in [
+      ("29/1", false, 15),
+      ("12/1", true, 15),
+      ("t61/1", false, 15),
+      ("t61/1 s29/1", false, 17),
+    ] {
+    let m = Moc2::from_ascii(text, l)
+    let shape = moc2_card(m.to_fits(l, nuniq=uniq), slot, "TDIM1", "'(1)'")
+    let axis = moc2_card(shape, slot + 1, "1CTYP1", "'TIME'")
+    moc_expect_error(InvalidData, () => Moc2::from_fits(axis, l) |> ignore)
+    let frame = moc2_time_frame(axis, slot + 2)
+    let clock = moc2_card(frame, slot + 4, "TIMEUNIT", "'us'")
+    let scaled = moc2_card(clock, slot + 5, "1CDLT1", "2")
+    moc_expect_error(InvalidData, () => Moc2::from_fits(scaled, l) |> ignore)
+  }
+}
+
+///|
+test "FITS vector transforms do not require an explicit type or shape" {
+  let l = MocLimits::default()
+  let m = Moc2::from_ascii("t61/1", l)
+  let raw = m.to_fits(l)
+  for
+    (key, value) in [
+      ("WCAX1", "1"),
+      ("1CUNI1", "'s'"),
+      ("1CRVL1", "3"),
+      ("1CRPX1", "3"),
+      ("1CDLT1", "2"),
+      ("2CROT1", "90"),
+      ("11PC1", "2"),
+      ("11CD1", "2"),
+      ("1PV1_0", "2"),
+      ("1S1_2", "'a'"),
+    ] {
+    let data = moc2_card(raw, 15, key, value)
+    moc_expect_error(InvalidData, () => Moc2::from_fits(data, l) |> ignore)
+  }
+  let mut data = moc2_card(raw, 15, "TDIM1", "'(1)'")
+  for
+    (slot, key, value) in [
+      (16, "1CTY1A", "'UTC'"),
+      (17, "1CDE1A", "2"),
+      (18, "11PC1A", "2"),
+      (19, "1PV1_0A", "2"),
+      (20, "WCAX1A", "1"),
+      (21, "DOBS1", "'2020-01-01'"),
+      (22, "CTYPE1", "'UTC'"),
+      (23, "1CTYP2", "'UTC'"),
+    ] {
+    data = moc2_card(data, slot, key, value)
+  }
+  assert_true(Moc2::from_fits(data, l).equals(m))
+}
