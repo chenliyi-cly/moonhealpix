@@ -143,13 +143,15 @@ fn edge_indices(
   tp : Double,
   n : Double,
 ) -> (Bool, Int32, Int32) {
-  // A raw dyadic grid meridian is already exact in the grid's unit.
-  // Inverting it through degrees could displace an equatorial vertex.
+  // A full turn can lose precision for signed angles in (-pi, 0).
+  // Selectively converting them to the coarser positive branch can
+  // reverse the order across an oblique edge. Keep grid knots exact.
   let phase = point.phase_lon
-  let point = if phase == grid_meridian(phase) {
-    point
-  } else {
+  let point = if (phase >= 0.0 || phase <= -@math.PI) &&
+    phase != grid_meridian(phase) {
     partition_meridian(point)
+  } else {
+    point
   }
   let radians = edge_radians()
   let half_pi : EdgeValue = { hi: @math.PI / 2.0, lo: 6.123233995736766e-17, }

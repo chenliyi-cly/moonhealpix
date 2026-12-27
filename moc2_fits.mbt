@@ -740,7 +740,9 @@ fn fits_moc_epoch(h : Map[String, String], time_axis : Bool) -> Bool {
 // a time axis regardless of its padding, scale or algorithm.
 fn fits_time_coordinate(value : String) -> Bool {
   let mut end = 0
-  while end < value.length() && value.at(end) != '-' {
+  // FITS 4.0 section 9.2.1 allows scale realizations such as UTC(NIST)
+  // and TT(BIPM08). The realization does not change the coordinate type.
+  while end < value.length() && value.at(end) != '-' && value.at(end) != '(' {
     end += 1
   }
   match value[:end].trim().to_owned().to_upper() {

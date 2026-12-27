@@ -86,26 +86,85 @@ fn Moc2::coarsen(
   let scale = axis_unit(true, to)
   let pixel = axis_unit(false, so)
   let rows : Array[Slice64] = []
-  for r in self.rows {
-    let mut start = r.start / scale * scale
+  // Only the last bin touched by a slice can also contain a later slice.
+  // Emit the uncontested prefix intact, then union that bin in one sort.
+  let mut i = 0
+  let mut cursor = 0L
+  while i < self.rows.length() {
+    let r = self.rows[i]
+    let start = cursor.max(r.start / scale * scale)
     let stop = ((r.stop - 1L) / scale + 1L) * scale
     b.take(1 + r.spans.length())
-    let spans = cover_axis(r.spans, pixel)
-    let i = rows.length() - 1
-    if i >= 0 && rows[i].stop > start {
-      let prev = rows[i]
-      rows.pop() |> ignore
-      if prev.start < start {
-        slice_push(rows, prev.start, start, prev.spans)
+    i += 1
+    if i == self.rows.length() || self.rows[i].start >= stop {
+      slice_push(rows, start, stop, cover_axis(r.spans, pixel))
+      continue
+    }
+    let bin = stop - scale
+    if start < bin {
+      // The prefix and the shared bin both visit this footprint.
+      b.take(r.spans.length())
+      slice_push(rows, start, bin, cover_axis(r.spans, pixel))
+    }
+    let candidates = r.spans.copy()
+    while i < self.rows.length() && self.rows[i].start < stop {
+      let next = self.rows[i]
+      b.take(1 + next.spans.length())
+      for s in next.spans {
+        candidates.push(s)
       }
-      slice_push(rows, start, prev.stop, axis_op(prev.spans, spans, Join, b))
-      start = prev.stop
+      // A straddling observation also contributes beyond this bin.
+      if next.stop > stop {
+        break
+      }
+      i += 1
     }
-    if start < stop {
-      slice_push(rows, start, stop, spans)
-    }
+    candidates.sort_by_key(s => s.lo)
+    slice_push(rows, bin, stop, cover_axis(candidates, pixel))
+    cursor = stop
   }
   { so, time: to, rows, }
+}
+
+///|
+/// Walk only overlapping time slices. A grouped STMOC shares its immutable
+/// footprint across gaps, so the last pair suffices without a growing cache.
+fn intersect_slices(
+  a : Array[Slice64],
+  c : Array[Slice64],
+  b : MocBudget,
+) -> Array[Slice64] raise HealpixError {
+  let rows = []
+  let mut i = 0
+  let mut j = 0
+  let mut left = []
+  let mut right = []
+  let mut sky = []
+  while i < a.length() && j < c.length() {
+    b.take(1)
+    let x = a[i]
+    let y = c[j]
+    let start = x.start.max(y.start)
+    let stop = x.stop.min(y.stop)
+    if start < stop {
+      if physical_equal(left, x.spans) && physical_equal(right, y.spans) {
+        // Even a shared result must pay for every logical association.
+        b.take(sky.length())
+      } else {
+        left = x.spans
+        right = y.spans
+        sky = axis_op(left, right, Common, b)
+      }
+      slice_push(rows, start, stop, sky)
+    }
+    if x.stop == stop {
+      i += 1
+    }
+    if y.stop == stop {
+      j += 1
+    }
+  }
+  rows
 }
 
 ///|
@@ -129,6 +188,9 @@ fn Moc2::combine(
   let c = if surface { other } else { other.coarsen(so, to, b) }
   if !self.paired() {
     return axis_only(so < 0, so.max(to), axis_op(a.single(), c.single(), op, b))
+  }
+  if op is Common {
+    return { so, time: to, rows: intersect_slices(a.rows, c.rows, b), }
   }
   let rows = []
   let mut i = 0

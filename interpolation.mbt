@@ -226,6 +226,7 @@ pub fn Grid::bilinear_interpolation_weights(
   point : LonLat,
   ordering : Ordering,
 ) -> (Array[Int32], Array[Double]) raise HealpixError {
+  let input = point
   let point = raw_meridian(metric_point(point))
   let mut anchor = interpolation_anchor(self, point)
   let mut ring = self.pixel_ring(anchor)
@@ -267,19 +268,15 @@ pub fn Grid::bilinear_interpolation_weights(
   }
   let y1 = delta.abs()
   let height = y0 + y1
-  // For a signed western approach to an exact binary degree knot,
-  // recover the reversible signed inverse before taking the difference.
-  // At the zero meridian the raw offset already is that difference.
-  // Fractional polar knots must keep the common metric representative:
-  // their two branches can round to opposite sides of a knot.
-  fn dyadic(r : RingInfo) -> Bool {
-    (r.count & (r.count - 1)) == 0
-  }
-  let key = if point.phase_lon < 0.0 &&
-    point.phase_lon.abs() >= ring.longitude_step() / 2.0 &&
-    dyadic(ring) &&
-    (adjacent is None || (adjacent is Some((other, _)) && dyadic(other))) {
-    partition_meridian(point)
+  // Compare a whole longitude run in one unit. In particular, alternating
+  // between degree knots and rounded radian knots at a fractional polar
+  // meridian can reverse the stencil even for strictly increasing inputs.
+  // Use the original degree key or its reversible inverse on a reload.
+  let key = if input.lon_deg is Some(_) {
+    input
+  } else if input.phase_lon < 0.0 &&
+    input.phase_lon.abs() >= ring.longitude_step() / 2.0 {
+    partition_meridian(input)
   } else {
     point
   }

@@ -150,7 +150,11 @@ pub fn Grid::ring_center(
     phase_lon: deg_to_rad(x),
     lon_deg: Some(x),
     lat_deg: self.exact_ring_degrees(r.number),
-    ring_count: r.count,
+    // Use the same half-step denominator as knot_point after reloading
+    // this center. Ring populations scale exactly with nside, including
+    // in the caps. Otherwise a third meridian can match only one of two
+    // equal centers and take a different path through longitude_arc.
+    ring_count: r.count * (8192 / self.nside),
   }
 }
 
